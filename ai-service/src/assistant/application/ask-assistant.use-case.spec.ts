@@ -75,6 +75,18 @@ describe('AskAssistantUseCase', () => {
     expect(request.system).toContain('search_knowledge');
   });
 
+  it('tells the model to use the categories computed in code and never leave amounts out', async () => {
+    const { llm, useCase } = makeSut(['Ok']);
+
+    await useCase.execute('Com o que eu gastei?', caller);
+
+    const { system } = llm.requests[0];
+    expect(system).toContain('use spendingByCategory');
+    expect(system).toContain('Never classify transactions yourself');
+    expect(system).toContain('never leave out a transaction');
+    expect(system).toContain('need or a want');
+  });
+
   it('runs the requested tools with the authenticated user and sends the results back', async () => {
     const call = toolCall('get_value', { key: 'a' });
     const { llm, useCase } = makeSut([

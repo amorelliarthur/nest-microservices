@@ -230,7 +230,7 @@ Tools disponíveis (somente leitura):
 | ------------------- | --------------------------------------------------------------------------- |
 | `list_accounts`     | Lista as contas do usuário com tipo e saldo                                 |
 | `get_balance`       | Saldo de uma conta do usuário                                               |
-| `list_transactions` | Extrato de transações concluídas, filtrado por período e tipo, com totais calculados em código |
+| `list_transactions` | Extrato de transações concluídas, filtrado por período e tipo, com totais calculados em código e gastos por categoria |
 | `search_knowledge`  | Busca trechos da base de conhecimento sobre o produto e educação financeira |
 
 ### Decisões de segurança e confiabilidade
@@ -239,8 +239,9 @@ Tools disponíveis (somente leitura):
 - **Verificação de dono:** todo `accountId` pedido pelo modelo é conferido contra as contas do usuário; contas alheias retornam "não encontrada", sem revelar que existem
 - **Validação de tudo que vem do modelo:** argumentos das tools e respostas estruturadas passam por Zod antes de qualquer uso
 - **Contas no código, não no modelo:** totais são somados em centavos e enviados prontos, separando gastos de transferências
+- **Categorias estáveis:** cada gasto recebe uma categoria da classificação automática, e os totais por categoria são somados em código e incluem todos os gastos do período. A categoria de cada descrição fica guardada no banco `ai` (tabela `transaction_categories`), separada por usuário, então a mesma descrição recebe sempre a mesma categoria para aquele usuário, sem chamar o modelo de novo. A classificação de um usuário nunca afeta a de outro. Só descrições novas vão ao modelo, numa chamada para cada lote de até 50, e cada lote é gravado assim que dá certo. Se a classificação falhar, o extrato continua disponível, sem a divisão por categoria
 - **Prompt injection:** a saída da classificação é restrita a um enum, e resultados de tools são tratados como dados, nunca como instruções
-- **Limites de custo:** tamanho máximo das perguntas, no máximo 50 transações por resposta e limite de 5 iterações no loop do agente
+- **Limites de custo:** tamanho máximo das perguntas, no máximo 50 transações por resposta, limite de 5 iterações no loop do agente e, na categorização, no máximo 100 descrições novas por chamada da tool, cada uma cortada em 200 caracteres. Acima disso, a resposta vem sem a divisão por categoria, e as próximas perguntas continuam a classificação de onde ela parou
 - **Erros do modelo:** respostas inválidas ou loops não concluídos retornam `502`, sem expor detalhes internos ao cliente
 
 ### Resiliência a falhas do provedor de LLM
@@ -313,7 +314,9 @@ O assistente cita os trechos da base que usou. No texto, cada citação aparece 
 
 - Períodos são calculados em UTC
 - O assistente não tem memória entre perguntas: cada chamada é independente
-- A classificação dos gastos em categorias, quando feita pelo modelo, pode variar entre respostas
+- A primeira classificação de uma descrição fica guardada para sempre: se ela estiver errada, hoje não há como corrigi-la pela API
+- As categorias não dizem se um gasto é necessidade ou desejo; o assistente apresenta essa divisão como estimativa
+- Na categorização, só os primeiros 200 caracteres de cada descrição contam: descrições iguais até esse ponto recebem a mesma categoria
 - As citações garantem que toda fonte exibida é real, mas não que toda frase tenha fonte
 - O fallback usa outro modelo do mesmo provedor e não protege contra uma indisponibilidade geral do Gemini
 - O token interno vale 2 minutos: uma pergunta que demore mais que isso (por exemplo, com retries do LLM em várias iterações) recebe `401` do financial no meio do loop, e a tool devolve erro ao modelo
@@ -654,8 +657,8 @@ cd financial
 npm run migration:run
 ```
 
-No ai-service, as migrations também criam a extensão `vector` e a tabela
-`knowledge_chunks` no banco `ai`:
+No ai-service, as migrations também criam a extensão `vector` e as tabelas
+`knowledge_chunks` e `transaction_categories` no banco `ai`:
 
 ```bash
 cd ai-service
@@ -1013,7 +1016,7 @@ O projeto possui testes unitários com Jest cobrindo a lógica de negócio dos s
 | `user`       | Criação (novo, CPF/email duplicado, reativação de deletado), validação de CPF (dígitos verificadores, máscara, valores que não são texto), busca por ID com cache (HIT/MISS), autenticação, atualização e remoção (soft delete), token interno nas rotas protegidas (x-user-* ignorados), login só com o token de serviço do auth, falha ao publicar evento no RabbitMQ registrada como erro                                                                                                                                                                                   |
 | `financial`  | Transações (depósito, saque, transferência, saldo insuficiente, gravação como PENDING, FAILED com motivo, job repetido sem movimentar de novo, consulta de status com verificação de dono, rotina que encerra as PENDING antigas como FAILED, com teste de integração no PostgreSQL num fuso à frente de UTC, inclusive com a sessão do PostgreSQL em outro fuso), datas (`createdAt`, `updatedAt`) lidas como o instante gravado com o processo fora de UTC, migration para `timestamptz` recusada numa sessão fora de UTC, contas (criação, conflito de tipo duplicado, busca, desativação), verificação do token interno (chave, algoritmo, emissor, audiência, validade), níveis de log do worker e dos eventos do RabbitMQ (falha de job com nova tentativa como aviso e definitiva como erro, falha de publicação como erro, conta já existente como aviso), e2e subindo a aplicação inteira (métricas, rota protegida recusada sem token interno e liberada com ele)                                                                                                                                                                                                   |
 | `gateway`    | Rate limiting (incremento, TTL, bloqueio em 429, IP da conexão sem confiar no `x-forwarded-for`), rotas públicas vs protegidas, autenticação (token válido/inválido/ausente, serviço indisponível), descarte de headers internos forjados e repasse só do token interno, bloqueio de `/user/authenticate` (inclusive variações de caixa, barras e encoding)                                                                                                                                                                                  |
-| `ai-service` | Structured output (retry e erro), mapeamento Gemini, classificação de erros do provedor, retry com backoff, fallback de modelo, verificação de dono, tools financeiras (totais em centavos, gastos vs transferências, filtros, truncamento), loop do agente (limite de iterações), e2e com guard, validação e erros 401/400/502/503, token interno no guard e repasse ao financial |
+| `ai-service` | Structured output (retry e erro), mapeamento Gemini, classificação de erros do provedor, retry com backoff, fallback de modelo, verificação de dono, tools financeiras (totais em centavos, gastos vs transferências, gastos por categoria, filtros, truncamento), classificação em lote com categorias guardadas no PostgreSQL, loop do agente (limite de iterações), e2e com guard, validação e erros 401/400/502/503, token interno no guard e repasse ao financial |
 
 No ai-service, os testes foram escritos antes da implementação (test-first), e os testes e2e sobem a aplicação inteira trocando o LLM e o financial-service por fakes. Por isso o CI não precisa de chave de API nem gasta cota do provedor. Tempo e aleatoriedade (relógio, espera do retry e jitter) são injetados, então os testes de retry rodam sem esperas reais.
 

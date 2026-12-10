@@ -28,6 +28,18 @@ Cada pergunta ao assistente deve ter entre 3 e 500 caracteres. Cada pergunta é 
 
 A classificação automática coloca a descrição de uma transação em uma destas categorias: alimentação, transporte, moradia, saúde, lazer, educação ou outros.
 
+## Gastos por categoria no assistente
+
+Quando o assistente lista as transações de uma conta, cada gasto (saque) recebe uma categoria da classificação automática, e o sistema soma os gastos de cada categoria. Esses totais incluem todos os gastos do período, inclusive os de valor pequeno, e a soma das categorias é igual ao total gasto. Depósitos e transferências não recebem categoria. Um gasto sem descrição entra em "outros".
+
+## Por que a categoria de um gasto não muda
+
+Na primeira vez em que uma descrição de gasto de um usuário é classificada, a categoria fica guardada para esse usuário. Depois disso, a mesma descrição recebe sempre a mesma categoria nas respostas desse usuário, mesmo escrita com letras maiúsculas ou minúsculas diferentes ou com espaços a mais. As categorias de um usuário não afetam as de outro. Se a classificação estiver indisponível, ou se houver gastos novos demais para classificar de uma vez (mais de 100 descrições novas), o assistente informa os totais sem a divisão por categoria. No segundo caso, as próximas perguntas continuam a classificação de onde ela parou.
+
+## Necessidades e desejos nas respostas do assistente
+
+As categorias não dizem se um gasto é uma necessidade ou um desejo. Quando o usuário pergunta sobre isso, o assistente mostra os gastos por categoria e avisa que qualquer divisão entre necessidades e desejos é apenas uma estimativa.
+
 ## Quando a classificação pede revisão
 
 A classificação indica que precisa de revisão humana em dois casos: quando a confiança da classificação é menor que 70%, ou quando a categoria escolhida é "outros", que normalmente indica que nenhuma categoria específica se aplica.

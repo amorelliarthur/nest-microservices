@@ -7,6 +7,7 @@ import { FakeKnowledgeRepository } from '../src/knowledge/testing/fake-knowledge
 import { LlmProviderError } from '../src/llm/domain/llm-provider.error';
 import type { FakeLlmProvider } from '../src/llm/testing/fake-llm.provider';
 import type { FakeReply } from '../src/llm/testing/fake-llm.provider';
+import { FakeTransactionCategoryRepository } from '../src/transactions/testing/fake-transaction-category.repository';
 import { createTestApp } from './support/create-test-app';
 
 const financial = new FakeFinancialClient({
@@ -75,6 +76,71 @@ describe('POST /assistant/ask (e2e)', () => {
     expect(financialSpy.callers).toEqual([
       { userId: 'user-1', internalToken: headers['x-internal-token'] },
     ]);
+  });
+
+  it('sends spending totals by category, reusing stored categories and saving new ones', async () => {
+    const transactions = new FakeFinancialClient(
+      { 'user-1': [{ id: 'acc-1', type: 'CHECKING', balance: 0 }] },
+      {
+        'acc-1': [
+          {
+            id: 't1',
+            accountId: 'acc-1',
+            type: 'WITHDRAWAL',
+            amount: 120,
+            description: 'Academia',
+            createdAt: new Date('2026-10-02T10:00:00Z'),
+          },
+          {
+            id: 't2',
+            accountId: 'acc-1',
+            type: 'WITHDRAWAL',
+            amount: 1,
+            description: 'Cinema',
+            createdAt: new Date('2026-10-01T10:00:00Z'),
+          },
+        ],
+      },
+    );
+    const categories = new FakeTransactionCategoryRepository({
+      'user-1': { academia: 'saude' },
+    });
+    ({ app, llm, authHeaders } = await createTestApp({
+      llmReplies: [
+        {
+          toolCalls: [
+            {
+              id: 'call-1',
+              name: 'list_transactions',
+              arguments: { accountId: 'acc-1' },
+            },
+          ],
+        },
+        // Classificação em lote: só a descrição que ainda não estava guardada
+        '{"items":[{"id":1,"category":"lazer"}]}',
+        'Você gastou R$ 121,00.',
+      ],
+      financial: transactions,
+      transactionCategories: categories,
+    }));
+
+    await request(app.getHttpServer())
+      .post('/assistant/ask')
+      .set(authHeaders('user-1'))
+      .send({ question: 'Com o que eu gastei?' })
+      .expect(200);
+
+    expect(JSON.parse(llm.requests[1].messages[0].content)).toEqual([
+      { id: 1, description: 'Cinema' },
+    ]);
+    const toolMessage = llm.requests[2].messages[2];
+    expect(JSON.parse(toolMessage.content)).toMatchObject({
+      spendingByCategory: [
+        { category: 'saude', total: 120, count: 1 },
+        { category: 'lazer', total: 1, count: 1 },
+      ],
+    });
+    expect(categories.storedFor('user-1').get('cinema')).toBe('lazer');
   });
 
   it('never exposes accounts of another user, even if the model asks for them', async () => {

@@ -4,6 +4,9 @@ import type { FinancialDataService } from '../../../financial/application/financ
 import { AccountNotFoundError } from '../../../financial/domain/account-not-found.error';
 import { FinancialServiceError } from '../../../financial/domain/financial-service.error';
 import type { FinancialTransaction } from '../../../financial/domain/financial.types';
+import type { TransactionCategorizer } from '../../../transactions/application/transaction-categorizer';
+import type { TransactionCategory } from '../../../transactions/domain/transaction-category';
+import { TooManyNewDescriptionsError } from '../../../transactions/domain/too-many-new-descriptions.error';
 import { defineTool } from './tool';
 import type { Tool } from './tool';
 import { ToolError } from './tool.error';
@@ -51,6 +54,34 @@ const summarize = (transactions: FinancialTransaction[]) => {
   };
 };
 
+// Total de gastos por categoria, em centavos; maior total primeiro.
+// Cada gasto entra em exatamente uma categoria, então a soma fecha com o totalSpent
+const totalsByCategory = (
+  spending: FinancialTransaction[],
+  categoryOf: (t: FinancialTransaction) => TransactionCategory,
+) => {
+  const totals = new Map<
+    TransactionCategory,
+    { cents: number; count: number }
+  >();
+  for (const t of spending) {
+    const category = categoryOf(t);
+    const current = totals.get(category) ?? { cents: 0, count: 0 };
+    totals.set(category, {
+      cents: current.cents + Math.round(t.amount * 100),
+      count: current.count + 1,
+    });
+  }
+
+  return [...totals.entries()]
+    .sort(([, a], [, b]) => b.cents - a.cents)
+    .map(([category, { cents, count }]) => ({
+      category,
+      total: cents / 100,
+      count,
+    }));
+};
+
 const accountIdField = z
   .string()
   .min(1)
@@ -58,80 +89,124 @@ const accountIdField = z
 
 export const createFinancialTools = (
   financialData: FinancialDataService,
-): Tool[] => [
-  defineTool({
-    name: 'list_accounts',
-    description:
-      'Lists the bank accounts of the current user, with type and current balance.',
-    schema: z.object({}),
-    execute: (_args, { caller }) =>
-      safely(() => financialData.listAccounts(caller)),
-  }),
+  categorizer: Pick<TransactionCategorizer, 'categorize'>,
+): Tool[] => {
+  // A categoria é um complemento: se falhar, a lista de transações continua disponível
+  const categorizeSpending = async (
+    userId: string,
+    spending: FinancialTransaction[],
+  ) => {
+    try {
+      return await categorizer.categorize(
+        userId,
+        spending.map((t) => t.description ?? ''),
+      );
+    } catch (error) {
+      // Limite de custo, não falha: as próximas chamadas continuam a classificação
+      if (error instanceof TooManyNewDescriptionsError) {
+        logger.warn(`Categories unavailable for now: ${error.message}`);
+        return null;
+      }
+      const cause = error instanceof Error ? error : new Error(String(error));
+      logger.error(
+        `Could not categorize transactions: ${cause.message}`,
+        cause.stack,
+      );
+      return null;
+    }
+  };
 
-  defineTool({
-    name: 'get_balance',
-    description:
-      'Returns the current balance of one account of the current user.',
-    schema: z.object({ accountId: accountIdField }),
-    execute: ({ accountId }, { caller }) =>
-      safely(async () => {
-        const account = await financialData.getAccount(caller, accountId);
-        return {
-          accountId: account.id,
-          type: account.type,
-          balance: account.balance,
-        };
-      }),
-  }),
-
-  defineTool({
-    name: 'list_transactions',
-    description:
-      'Lists transactions of one account of the current user, optionally filtered by period and type. ' +
-      'The result includes a summary with totals already calculated: always use these totals instead of adding values yourself. ' +
-      'totalSpent is the money spent (purchases, payments, withdrawals). ' +
-      'totalTransfersOut is money transferred to other accounts and is NOT spending; report it separately.',
-    schema: z.object({
-      accountId: accountIdField,
-      from: z.iso
-        .date()
-        .optional()
-        .describe('Start date (YYYY-MM-DD), inclusive'),
-      to: z.iso.date().optional().describe('End date (YYYY-MM-DD), inclusive'),
-      type: z
-        .enum(['DEPOSIT', 'WITHDRAWAL', 'TRANSFER'])
-        .optional()
-        .describe('DEPOSIT = money in; WITHDRAWAL and TRANSFER = money out'),
+  return [
+    defineTool({
+      name: 'list_accounts',
+      description:
+        'Lists the bank accounts of the current user, with type and current balance.',
+      schema: z.object({}),
+      execute: (_args, { caller }) =>
+        safely(() => financialData.listAccounts(caller)),
     }),
-    execute: ({ accountId, from, to, type }, { caller }) =>
-      safely(async () => {
-        // Datas em UTC: "to" inclui o dia inteiro
-        const transactions = await financialData.listTransactions(
-          caller,
-          accountId,
-          {
-            from: from ? new Date(`${from}T00:00:00.000Z`) : undefined,
-            to: to ? new Date(`${to}T23:59:59.999Z`) : undefined,
-            type,
-          },
-        );
 
-        // Ordena aqui em vez de confiar na ordem do financial-service
-        const sorted = [...transactions].sort(
-          (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
-        );
+    defineTool({
+      name: 'get_balance',
+      description:
+        'Returns the current balance of one account of the current user.',
+      schema: z.object({ accountId: accountIdField }),
+      execute: ({ accountId }, { caller }) =>
+        safely(async () => {
+          const account = await financialData.getAccount(caller, accountId);
+          return {
+            accountId: account.id,
+            type: account.type,
+            balance: account.balance,
+          };
+        }),
+    }),
 
-        return {
-          summary: summarize(sorted),
-          // Limita o volume enviado ao modelo (tokens e custo)
-          transactions: sorted.slice(0, MAX_TRANSACTIONS).map((t) => ({
-            date: t.createdAt.toISOString().slice(0, 10),
-            type: t.type,
-            amount: t.amount,
-            description: t.description,
-          })),
-          truncated: sorted.length > MAX_TRANSACTIONS,
-        };
+    defineTool({
+      name: 'list_transactions',
+      description:
+        'Lists transactions of one account of the current user, optionally filtered by period and type. ' +
+        'The result includes a summary with totals already calculated: always use these totals instead of adding values yourself. ' +
+        'totalSpent is the money spent (purchases, payments, withdrawals). ' +
+        'totalTransfersOut is money transferred to other accounts and is NOT spending; report it separately. ' +
+        'spendingByCategory splits totalSpent by category and already includes every withdrawal; it is null when categories are unavailable.',
+      schema: z.object({
+        accountId: accountIdField,
+        from: z.iso
+          .date()
+          .optional()
+          .describe('Start date (YYYY-MM-DD), inclusive'),
+        to: z.iso
+          .date()
+          .optional()
+          .describe('End date (YYYY-MM-DD), inclusive'),
+        type: z
+          .enum(['DEPOSIT', 'WITHDRAWAL', 'TRANSFER'])
+          .optional()
+          .describe('DEPOSIT = money in; WITHDRAWAL and TRANSFER = money out'),
       }),
-  }),
-];
+      execute: ({ accountId, from, to, type }, { caller }) =>
+        safely(async () => {
+          // Datas em UTC: "to" inclui o dia inteiro
+          const transactions = await financialData.listTransactions(
+            caller,
+            accountId,
+            {
+              from: from ? new Date(`${from}T00:00:00.000Z`) : undefined,
+              to: to ? new Date(`${to}T23:59:59.999Z`) : undefined,
+              type,
+            },
+          );
+
+          // Ordena aqui em vez de confiar na ordem do financial-service
+          const sorted = [...transactions].sort(
+            (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+          );
+
+          // Todos os gastos do período, não só os exibidos: os totais por categoria cobrem tudo
+          const spending = sorted.filter((t) => t.type === 'WITHDRAWAL');
+          const categories = await categorizeSpending(caller.userId, spending);
+          const categoryOf = (t: FinancialTransaction) =>
+            categories?.get(t.description ?? '') ?? 'outros';
+
+          return {
+            summary: summarize(sorted),
+            spendingByCategory: categories
+              ? totalsByCategory(spending, categoryOf)
+              : null,
+            // Limita o volume enviado ao modelo (tokens e custo)
+            transactions: sorted.slice(0, MAX_TRANSACTIONS).map((t) => ({
+              date: t.createdAt.toISOString().slice(0, 10),
+              type: t.type,
+              amount: t.amount,
+              description: t.description,
+              ...(categories && t.type === 'WITHDRAWAL'
+                ? { category: categoryOf(t) }
+                : {}),
+            })),
+            truncated: sorted.length > MAX_TRANSACTIONS,
+          };
+        }),
+    }),
+  ];
+};
