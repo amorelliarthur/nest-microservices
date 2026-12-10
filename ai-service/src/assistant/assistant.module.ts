@@ -6,6 +6,8 @@ import { KnowledgeSearchService } from '../knowledge/application/knowledge-searc
 import { KnowledgeModule } from '../knowledge/knowledge.module';
 import { LlmModule } from '../llm/llm.module';
 import { CLOCK } from '../shared/clock';
+import { TransactionCategorizer } from '../transactions/application/transaction-categorizer';
+import { TransactionsModule } from '../transactions/transactions.module';
 import type { Clock } from '../shared/clock';
 import { AskAssistantUseCase } from './application/ask-assistant.use-case';
 import { createFinancialTools } from './application/tools/financial-tools';
@@ -17,18 +19,23 @@ import { AssistantController } from './presentation/assistant.controller';
 const systemClock: Clock = () => new Date();
 
 @Module({
-  imports: [LlmModule, FinancialModule, KnowledgeModule],
+  imports: [LlmModule, FinancialModule, KnowledgeModule, TransactionsModule],
   controllers: [AssistantController],
   providers: [
     {
       provide: ToolRegistry,
-      inject: [FinancialDataService, KnowledgeSearchService],
+      inject: [
+        FinancialDataService,
+        KnowledgeSearchService,
+        TransactionCategorizer,
+      ],
       useFactory: (
         financialData: FinancialDataService,
         knowledgeSearch: KnowledgeSearchService,
+        categorizer: TransactionCategorizer,
       ) =>
         new ToolRegistry([
-          ...createFinancialTools(financialData),
+          ...createFinancialTools(financialData, categorizer),
           ...createKnowledgeTools(knowledgeSearch),
         ]),
     },

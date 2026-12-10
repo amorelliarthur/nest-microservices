@@ -15,12 +15,15 @@ import { LLM_PROVIDER } from '../../src/llm/domain/llm-provider.port';
 import { FakeEmbeddingProvider } from '../../src/llm/testing/fake-embedding.provider';
 import { FakeLlmProvider } from '../../src/llm/testing/fake-llm.provider';
 import type { FakeReply } from '../../src/llm/testing/fake-llm.provider';
+import { TRANSACTION_CATEGORY_REPOSITORY } from '../../src/transactions/domain/transaction-category-repository.port';
+import { FakeTransactionCategoryRepository } from '../../src/transactions/testing/fake-transaction-category.repository';
 
 export interface TestAppOptions {
   llmReplies?: FakeReply[];
   financial?: FinancialClient;
   embeddings?: FakeEmbeddingProvider;
   knowledge?: FakeKnowledgeRepository;
+  transactionCategories?: FakeTransactionCategoryRepository;
 }
 
 // Único lugar que monta a app de teste: TODA dependência externa é trocada por fake aqui
@@ -29,6 +32,7 @@ export const createTestApp = async ({
   financial = new FakeFinancialClient({}),
   embeddings = new FakeEmbeddingProvider(),
   knowledge = new FakeKnowledgeRepository(),
+  transactionCategories = new FakeTransactionCategoryRepository(),
 }: TestAppOptions = {}) => {
   const llm = new FakeLlmProvider(llmReplies);
   // Keys generated per app: tests issue tokens like the auth service would
@@ -45,6 +49,8 @@ export const createTestApp = async ({
     .useValue({ end: () => Promise.resolve() })
     .overrideProvider(KNOWLEDGE_REPOSITORY)
     .useValue(knowledge)
+    .overrideProvider(TRANSACTION_CATEGORY_REPOSITORY)
+    .useValue(transactionCategories)
     // Without this override the CI (no .env) would have no public key
     .overrideProvider(InternalTokenVerifier)
     .useValue(new InternalTokenVerifier(tokens.publicKey))

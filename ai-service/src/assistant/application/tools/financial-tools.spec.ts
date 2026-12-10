@@ -7,6 +7,8 @@ import type {
   FinancialTransactionType,
 } from '../../../financial/domain/financial.types';
 import { FakeFinancialClient } from '../../../financial/testing/fake-financial.client';
+import type { TransactionCategory } from '../../../transactions/domain/transaction-category';
+import type { TransactionCategorizer } from '../../../transactions/application/transaction-categorizer';
 import { createFinancialTools, MAX_TRANSACTIONS } from './financial-tools';
 import { ToolRegistry } from './tool-registry';
 import type { ToolResult } from './tool-registry';
@@ -19,9 +21,37 @@ interface TransactionsOutput {
     totalTransfersOut: number;
     net: number;
   };
-  transactions: { date: string; description: string | null }[];
+  spendingByCategory:
+    { category: TransactionCategory; total: number; count: number }[] | null;
+  transactions: {
+    date: string;
+    type: FinancialTransactionType;
+    amount: number;
+    description: string | null;
+    category?: TransactionCategory;
+  }[];
   truncated: boolean;
 }
+
+type Categorizer = Pick<TransactionCategorizer, 'categorize'>;
+
+// Categorias fixas por descrição: os testes da tool não dependem do LLM
+const categorizerWith = (
+  categories: Record<string, TransactionCategory> = {},
+): Categorizer & { calls: string[][] } => {
+  const calls: string[][] = [];
+  return {
+    calls,
+    categorize: (descriptions) => {
+      calls.push(descriptions);
+      return Promise.resolve(
+        new Map(
+          descriptions.map((d) => [d, categories[d] ?? 'outros'] as const),
+        ),
+      );
+    },
+  };
+};
 
 // A descrição carrega o id, para identificarmos cada transação no resultado
 const tx = (
@@ -40,8 +70,19 @@ const tx = (
 
 const caller = { userId: 'user-1', internalToken: 'internal-token-1' };
 
-const makeSut = (client: FinancialClient) =>
-  new ToolRegistry(createFinancialTools(new FinancialDataService(client)));
+const makeSut = (
+  client: FinancialClient,
+  categorizer: Categorizer = categorizerWith(),
+) =>
+  new ToolRegistry(
+    createFinancialTools(new FinancialDataService(client), categorizer),
+  );
+
+const withTransactions = (transactions: FinancialTransaction[]) =>
+  new FakeFinancialClient(
+    { 'user-1': [{ id: 'acc-1', type: 'CHECKING', balance: 0 }] },
+    { 'acc-1': transactions },
+  );
 
 const run = (
   registry: ToolRegistry,
@@ -174,6 +215,139 @@ describe('financial tools', () => {
     expect(output.transactions[0].description).toBe('t59');
     expect(output.truncated).toBe(true);
     expect(output.summary.count).toBe(60);
+  });
+
+  it('list_transactions adds the category to spending only', async () => {
+    const client = withTransactions([
+      tx('salario', 'DEPOSIT', 3000, '2026-10-01T10:00:00Z'),
+      tx('academia', 'WITHDRAWAL', 120, '2026-10-02T10:00:00Z'),
+      tx('reserva', 'TRANSFER', 500, '2026-10-03T10:00:00Z'),
+    ]);
+    const categorizer = categorizerWith({ academia: 'saude' });
+
+    const output = outputOf(
+      await run(makeSut(client, categorizer), 'list_transactions', {
+        accountId: 'acc-1',
+      }),
+    );
+
+    expect(categorizer.calls).toEqual([['academia']]);
+    expect(output.transactions).toEqual([
+      expect.not.objectContaining({ category: expect.anything() }),
+      { ...output.transactions[1], category: 'saude' },
+      expect.not.objectContaining({ category: expect.anything() }),
+    ]);
+  });
+
+  it('list_transactions totals spending by category in cents, so no amount is left out', async () => {
+    const client = withTransactions([
+      tx('mercado', 'WITHDRAWAL', 0.1, '2026-10-01T10:00:00Z'),
+      tx('padaria', 'WITHDRAWAL', 0.2, '2026-10-02T10:00:00Z'),
+      tx('cinema', 'WITHDRAWAL', 45, '2026-10-03T10:00:00Z'),
+      tx('chiclete', 'WITHDRAWAL', 1, '2026-10-04T10:00:00Z'),
+    ]);
+    const categorizer = categorizerWith({
+      mercado: 'alimentacao',
+      padaria: 'alimentacao',
+      cinema: 'lazer',
+    });
+
+    const output = outputOf(
+      await run(makeSut(client, categorizer), 'list_transactions', {
+        accountId: 'acc-1',
+      }),
+    );
+
+    // Maior total primeiro; a soma das categorias fecha com o totalSpent
+    expect(output.spendingByCategory).toEqual([
+      { category: 'lazer', total: 45, count: 1 },
+      { category: 'outros', total: 1, count: 1 },
+      { category: 'alimentacao', total: 0.3, count: 2 },
+    ]);
+    expect(output.summary.totalSpent).toBe(46.3);
+  });
+
+  it('list_transactions categorizes all spending of the period, not only the transactions shown', async () => {
+    const many = Array.from({ length: MAX_TRANSACTIONS + 10 }, (_, i) =>
+      tx(
+        `loja-${i}`,
+        'WITHDRAWAL',
+        1,
+        new Date(Date.UTC(2026, 9, 1, 0, i)).toISOString(),
+      ),
+    );
+    const categorizer = categorizerWith();
+
+    const output = outputOf(
+      await run(
+        makeSut(withTransactions(many), categorizer),
+        'list_transactions',
+        {
+          accountId: 'acc-1',
+        },
+      ),
+    );
+
+    expect(categorizer.calls[0]).toHaveLength(MAX_TRANSACTIONS + 10);
+    expect(output.spendingByCategory).toEqual([
+      {
+        category: 'outros',
+        total: MAX_TRANSACTIONS + 10,
+        count: MAX_TRANSACTIONS + 10,
+      },
+    ]);
+  });
+
+  it('list_transactions puts spending without description in "outros"', async () => {
+    const noDescription = {
+      ...tx('x', 'WITHDRAWAL', 10, '2026-10-01T10:00:00Z'),
+      description: null,
+    };
+    const categorizer = categorizerWith();
+
+    const output = outputOf(
+      await run(
+        makeSut(withTransactions([noDescription]), categorizer),
+        'list_transactions',
+        {
+          accountId: 'acc-1',
+        },
+      ),
+    );
+
+    expect(categorizer.calls).toEqual([['']]);
+    expect(output.transactions[0].category).toBe('outros');
+  });
+
+  it('list_transactions still returns the transactions when categorization fails, and logs the cause', async () => {
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    const failure = new Error('database is down');
+    const failing: Categorizer = {
+      categorize: () => Promise.reject(failure),
+    };
+
+    const output = outputOf(
+      await run(
+        makeSut(
+          withTransactions([
+            tx('cinema', 'WITHDRAWAL', 45, '2026-10-03T10:00:00Z'),
+          ]),
+          failing,
+        ),
+        'list_transactions',
+        { accountId: 'acc-1' },
+      ),
+    );
+
+    expect(output.spendingByCategory).toBeNull();
+    expect(output.transactions).toHaveLength(1);
+    expect(output.transactions[0]).not.toHaveProperty('category');
+    expect(output.summary.totalSpent).toBe(45);
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining('database is down'),
+      failure.stack,
+    );
+    error.mockRestore();
   });
 
   it('list_transactions rejects dates outside the YYYY-MM-DD format', async () => {
