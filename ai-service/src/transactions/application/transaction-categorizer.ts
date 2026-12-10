@@ -3,7 +3,10 @@ import type { TransactionCategory } from '../domain/transaction-category';
 import { TooManyNewDescriptionsError } from '../domain/too-many-new-descriptions.error';
 import { TRANSACTION_CATEGORY_REPOSITORY } from '../domain/transaction-category-repository.port';
 import type { TransactionCategoryRepository } from '../domain/transaction-category-repository.port';
-import { ClassifyTransactionsBatchUseCase } from './classify-transactions-batch.use-case';
+import {
+  ClassifyTransactionsBatchUseCase,
+  MAX_DESCRIPTION_LENGTH,
+} from './classify-transactions-batch.use-case';
 
 // Limita o tamanho de cada pedido ao modelo (resposta longa demais tende a vir incompleta)
 export const CLASSIFICATION_BATCH_SIZE = 50;
@@ -11,9 +14,16 @@ export const CLASSIFICATION_BATCH_SIZE = 50;
 // Limite de custo e de tempo por chamada: no máximo 100 descrições novas
 export const MAX_NEW_BATCHES_PER_CALL = 2;
 
-// NFC junta acentos escritos de formas diferentes; caixa e espaços não mudam a categoria
+// NFC junta acentos escritos de formas diferentes; caixa e espaços não mudam a categoria.
+// O corte deixa a chave igual ao que o modelo vê e pequena o bastante para o índice do banco
 export const normalizeDescription = (description: string): string =>
-  description.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+  description
+    .normalize('NFC')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
+    .slice(0, MAX_DESCRIPTION_LENGTH)
+    .trimEnd();
 
 @Injectable()
 export class TransactionCategorizer {

@@ -1,4 +1,9 @@
 import { Pool } from 'pg';
+import { randomBytes } from 'node:crypto';
+import { StructuredOutputService } from '../../src/llm/application/structured-output.service';
+import { FakeLlmProvider } from '../../src/llm/testing/fake-llm.provider';
+import { ClassifyTransactionsBatchUseCase } from '../../src/transactions/application/classify-transactions-batch.use-case';
+import { TransactionCategorizer } from '../../src/transactions/application/transaction-categorizer';
 import { PgTransactionCategoryRepository } from '../../src/transactions/infra/pg-transaction-category.repository';
 
 // global-setup already checked that the connected database ends with _test
@@ -85,6 +90,27 @@ describe('PgTransactionCategoryRepository (integration)', () => {
     expect(await repository.findByKeys('user-1', [key])).toEqual(
       new Map([[key, 'alimentacao']]),
     );
+  });
+
+  it('categorizes and stores a very long description (the key must fit in the index)', async () => {
+    // 10 KB pouco compressíveis: inteira, a chave passaria do limite do índice btree
+    const description = randomBytes(5_000).toString('hex');
+    const categorizer = new TransactionCategorizer(
+      new ClassifyTransactionsBatchUseCase(
+        new StructuredOutputService(
+          new FakeLlmProvider(['{"items":[{"id":1,"category":"outros"}]}']),
+        ),
+      ),
+      repository,
+    );
+
+    const result = await categorizer.categorize('user-1', [description]);
+
+    expect(result.get(description)).toBe('outros');
+    const { rows } = await pool.query<{ length: number }>(
+      'SELECT length(description_key) AS length FROM transaction_categories',
+    );
+    expect(rows).toEqual([{ length: 200 }]);
   });
 
   it('rejects a category outside the allowed list', async () => {

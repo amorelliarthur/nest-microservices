@@ -316,6 +316,7 @@ O assistente cita os trechos da base que usou. No texto, cada citação aparece 
 - O assistente não tem memória entre perguntas: cada chamada é independente
 - A primeira classificação de uma descrição fica guardada para sempre: se ela estiver errada, hoje não há como corrigi-la pela API
 - As categorias não dizem se um gasto é necessidade ou desejo; o assistente apresenta essa divisão como estimativa
+- Na categorização, só os primeiros 200 caracteres de cada descrição contam: descrições iguais até esse ponto recebem a mesma categoria
 - As citações garantem que toda fonte exibida é real, mas não que toda frase tenha fonte
 - O fallback usa outro modelo do mesmo provedor e não protege contra uma indisponibilidade geral do Gemini
 - O token interno vale 2 minutos: uma pergunta que demore mais que isso (por exemplo, com retries do LLM em várias iterações) recebe `401` do financial no meio do loop, e a tool devolve erro ao modelo

@@ -87,6 +87,22 @@ describe('TransactionCategorizer', () => {
     expect(result.get('Cinema')).toBe('saude');
   });
 
+  it('keys descriptions by their first 200 characters, the part the model sees', async () => {
+    const prefix = 'x'.repeat(200);
+    const { llm, repository, categorizer } = makeSut([
+      reply([{ id: 1, category: 'outros' }]),
+    ]);
+
+    const result = await categorizer.categorize(USER, [
+      `${prefix} fim A`,
+      `${prefix} fim B`,
+    ]);
+
+    expect(sentDescriptions(llm)).toHaveLength(1);
+    expect([...repository.storedFor(USER).keys()]).toEqual([prefix]);
+    expect(result.get(`${prefix} fim B`)).toBe('outros');
+  });
+
   it('matches descriptions that differ only in case, accents form and spacing', async () => {
     const { llm, categorizer } = makeSut([], {
       'padaria são joão': 'alimentacao',
