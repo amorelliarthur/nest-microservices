@@ -1,10 +1,17 @@
 import type { TransactionCategory } from './transaction-category';
 
-// Categorias já atribuídas, indexadas pela descrição normalizada
+// Categorias já atribuídas, por usuário e pela descrição normalizada.
+// Por usuário: a classificação de um usuário nunca afeta a de outro
 export interface TransactionCategoryRepository {
-  findByKeys(keys: string[]): Promise<Map<string, TransactionCategory>>;
+  findByKeys(
+    userId: string,
+    keys: string[],
+  ): Promise<Map<string, TransactionCategory>>;
   // A primeira categoria gravada vence: uma chave existente nunca é sobrescrita
-  saveIfAbsent(categories: Map<string, TransactionCategory>): Promise<void>;
+  saveIfAbsent(
+    userId: string,
+    categories: Map<string, TransactionCategory>,
+  ): Promise<void>;
 }
 
 export const TRANSACTION_CATEGORY_REPOSITORY = Symbol(

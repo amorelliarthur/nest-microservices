@@ -19,8 +19,10 @@ export class TransactionCategorizer {
     private readonly repository: TransactionCategoryRepository,
   ) {}
 
-  // Devolve a categoria de cada descrição; só as que nunca foram classificadas vão ao modelo
+  // Devolve a categoria de cada descrição; só as que este usuário nunca teve classificadas vão ao modelo.
+  // O userId vem da requisição autenticada, nunca do modelo
   async categorize(
+    userId: string,
     descriptions: string[],
   ): Promise<Map<string, TransactionCategory>> {
     // Uma descrição original representa cada chave normalizada
@@ -33,7 +35,7 @@ export class TransactionCategorizer {
     }
 
     const keys = [...representativeByKey.keys()];
-    const categoryByKey = await this.repository.findByKeys(keys);
+    const categoryByKey = await this.repository.findByKeys(userId, keys);
 
     const missingKeys = keys.filter((key) => !categoryByKey.has(key));
     if (missingKeys.length > 0) {
@@ -51,7 +53,7 @@ export class TransactionCategorizer {
           );
         }
       }
-      await this.repository.saveIfAbsent(newCategories);
+      await this.repository.saveIfAbsent(userId, newCategories);
       for (const [key, category] of newCategories) {
         categoryByKey.set(key, category);
       }

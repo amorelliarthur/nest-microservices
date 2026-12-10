@@ -103,7 +103,7 @@ describe('POST /assistant/ask (e2e)', () => {
       },
     );
     const categories = new FakeTransactionCategoryRepository({
-      academia: 'saude',
+      'user-1': { academia: 'saude' },
     });
     ({ app, llm, authHeaders } = await createTestApp({
       llmReplies: [
@@ -140,7 +140,7 @@ describe('POST /assistant/ask (e2e)', () => {
         { category: 'lazer', total: 1, count: 1 },
       ],
     });
-    expect(categories.stored.get('cinema')).toBe('lazer');
+    expect(categories.storedFor('user-1').get('cinema')).toBe('lazer');
   });
 
   it('never exposes accounts of another user, even if the model asks for them', async () => {

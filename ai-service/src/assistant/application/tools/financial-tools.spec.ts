@@ -38,11 +38,14 @@ type Categorizer = Pick<TransactionCategorizer, 'categorize'>;
 // Categorias fixas por descrição: os testes da tool não dependem do LLM
 const categorizerWith = (
   categories: Record<string, TransactionCategory> = {},
-): Categorizer & { calls: string[][] } => {
+): Categorizer & { calls: string[][]; users: string[] } => {
   const calls: string[][] = [];
+  const users: string[] = [];
   return {
     calls,
-    categorize: (descriptions) => {
+    users,
+    categorize: (userId, descriptions) => {
+      users.push(userId);
       calls.push(descriptions);
       return Promise.resolve(
         new Map(
@@ -232,6 +235,8 @@ describe('financial tools', () => {
     );
 
     expect(categorizer.calls).toEqual([['academia']]);
+    // O usuário da requisição autenticada, nunca um valor vindo do modelo
+    expect(categorizer.users).toEqual(['user-1']);
     expect(output.transactions).toEqual([
       expect.not.objectContaining({ category: expect.anything() }),
       { ...output.transactions[1], category: 'saude' },

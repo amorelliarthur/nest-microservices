@@ -13,13 +13,17 @@ const makeSut = (
   stored: Record<string, TransactionCategory> = {},
 ) => {
   const llm = new FakeLlmProvider(replies);
-  const repository = new FakeTransactionCategoryRepository(stored);
+  const repository = new FakeTransactionCategoryRepository({
+    [USER]: stored,
+  });
   const categorizer = new TransactionCategorizer(
     new ClassifyTransactionsBatchUseCase(new StructuredOutputService(llm)),
     repository,
   );
   return { llm, repository, categorizer };
 };
+
+const USER = 'user-1';
 
 const reply = (items: { id: number; category: string }[]) =>
   JSON.stringify({ items });
@@ -35,10 +39,24 @@ describe('TransactionCategorizer', () => {
   it('uses stored categories without calling the model', async () => {
     const { llm, categorizer } = makeSut([], { academia: 'saude' });
 
-    const result = await categorizer.categorize(['Academia']);
+    const result = await categorizer.categorize(USER, ['Academia']);
 
     expect(result).toEqual(new Map([['Academia', 'saude']]));
     expect(llm.requests).toHaveLength(0);
+  });
+
+  it('does not reuse the categories stored for another user', async () => {
+    const { llm, repository, categorizer } = makeSut(
+      [reply([{ id: 1, category: 'lazer' }])],
+      { academia: 'saude' },
+    );
+
+    const result = await categorizer.categorize('user-2', ['Academia']);
+
+    expect(llm.requests).toHaveLength(1);
+    expect(result.get('Academia')).toBe('lazer');
+    expect(repository.storedFor('user-2').get('academia')).toBe('lazer');
+    expect(repository.storedFor(USER).get('academia')).toBe('saude');
   });
 
   it('matches descriptions that differ only in case, accents form and spacing', async () => {
@@ -46,7 +64,7 @@ describe('TransactionCategorizer', () => {
       'padaria são joão': 'alimentacao',
     });
 
-    const result = await categorizer.categorize([
+    const result = await categorizer.categorize(USER, [
       '  Padaria   SÃO João ',
       'padaria são joão',
     ]);
@@ -61,7 +79,7 @@ describe('TransactionCategorizer', () => {
       { academia: 'saude' },
     );
 
-    const result = await categorizer.categorize([
+    const result = await categorizer.categorize(USER, [
       'Academia',
       'Cinema',
       'CINEMA ',
@@ -82,9 +100,9 @@ describe('TransactionCategorizer', () => {
       reply([{ id: 1, category: 'transporte' }]),
     ]);
 
-    await categorizer.categorize(['  Uber   Aeroporto']);
+    await categorizer.categorize(USER, ['  Uber   Aeroporto']);
 
-    expect(repository.stored).toEqual(
+    expect(repository.storedFor(USER)).toEqual(
       new Map([['uber aeroporto', 'transporte']]),
     );
   });
@@ -92,7 +110,7 @@ describe('TransactionCategorizer', () => {
   it('puts blank descriptions in "outros" without calling the model', async () => {
     const { llm, repository, categorizer } = makeSut();
 
-    const result = await categorizer.categorize(['', '   ']);
+    const result = await categorizer.categorize(USER, ['', '   ']);
 
     expect(result).toEqual(
       new Map([
@@ -101,7 +119,7 @@ describe('TransactionCategorizer', () => {
       ]),
     );
     expect(llm.requests).toHaveLength(0);
-    expect(repository.stored.size).toBe(0);
+    expect(repository.storedFor(USER).size).toBe(0);
   });
 
   it('sends at most CLASSIFICATION_BATCH_SIZE descriptions per call to the model', async () => {
@@ -121,7 +139,7 @@ describe('TransactionCategorizer', () => {
       allLazer(1),
     ]);
 
-    const result = await categorizer.categorize(descriptions);
+    const result = await categorizer.categorize(USER, descriptions);
 
     expect(llm.requests).toHaveLength(2);
     expect(sentDescriptions(llm, 1)).toEqual([
@@ -133,7 +151,7 @@ describe('TransactionCategorizer', () => {
   it('stores nothing when the classification fails', async () => {
     const { repository, categorizer } = makeSut(['not json', 'not json']);
 
-    await expect(categorizer.categorize(['Cinema'])).rejects.toThrow();
-    expect(repository.stored.size).toBe(0);
+    await expect(categorizer.categorize(USER, ['Cinema'])).rejects.toThrow();
+    expect(repository.storedFor(USER).size).toBe(0);
   });
 });

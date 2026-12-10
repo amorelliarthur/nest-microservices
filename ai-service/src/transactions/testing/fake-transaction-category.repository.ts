@@ -1,27 +1,46 @@
 import type { TransactionCategory } from '../domain/transaction-category';
 import type { TransactionCategoryRepository } from '../domain/transaction-category-repository.port';
 
-// Repositório em memória com a mesma regra do adapter: a primeira categoria gravada vence
+// Repositório em memória com as mesmas regras do adapter:
+// categorias separadas por usuário e a primeira categoria gravada vence
 export class FakeTransactionCategoryRepository implements TransactionCategoryRepository {
-  readonly stored: Map<string, TransactionCategory>;
+  private readonly byUser = new Map<string, Map<string, TransactionCategory>>();
 
-  constructor(initial: Record<string, TransactionCategory> = {}) {
-    this.stored = new Map(Object.entries(initial));
+  constructor(
+    initial: Record<string, Record<string, TransactionCategory>> = {},
+  ) {
+    for (const [userId, categories] of Object.entries(initial)) {
+      this.byUser.set(userId, new Map(Object.entries(categories)));
+    }
   }
 
-  findByKeys(keys: string[]): Promise<Map<string, TransactionCategory>> {
+  storedFor(userId: string): Map<string, TransactionCategory> {
+    return new Map(this.byUser.get(userId));
+  }
+
+  findByKeys(
+    userId: string,
+    keys: string[],
+  ): Promise<Map<string, TransactionCategory>> {
+    const stored = this.storedFor(userId);
     const found = new Map<string, TransactionCategory>();
     for (const key of keys) {
-      const category = this.stored.get(key);
+      const category = stored.get(key);
       if (category) found.set(key, category);
     }
     return Promise.resolve(found);
   }
 
-  saveIfAbsent(categories: Map<string, TransactionCategory>): Promise<void> {
+  saveIfAbsent(
+    userId: string,
+    categories: Map<string, TransactionCategory>,
+  ): Promise<void> {
+    const stored =
+      this.byUser.get(userId) ?? new Map<string, TransactionCategory>();
     for (const [key, category] of categories) {
-      if (!this.stored.has(key)) this.stored.set(key, category);
+      if (!stored.has(key)) stored.set(key, category);
     }
+    this.byUser.set(userId, stored);
     return Promise.resolve();
   }
 }

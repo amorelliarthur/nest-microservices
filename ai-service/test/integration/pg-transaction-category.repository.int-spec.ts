@@ -18,45 +18,61 @@ describe('PgTransactionCategoryRepository (integration)', () => {
 
   it('returns only the stored keys among the requested ones', async () => {
     await repository.saveIfAbsent(
+      'user-1',
       new Map([
         ['academia', 'saude'],
         ['uber', 'transporte'],
       ]),
     );
 
-    const found = await repository.findByKeys(['academia', 'cinema']);
+    const found = await repository.findByKeys('user-1', ['academia', 'cinema']);
 
     expect(found).toEqual(new Map([['academia', 'saude']]));
   });
 
-  it('keeps the first category when the same key is saved again', async () => {
-    await repository.saveIfAbsent(new Map([['academia', 'saude']]));
-    await repository.saveIfAbsent(new Map([['academia', 'lazer']]));
+  it('keeps the categories of each user apart', async () => {
+    await repository.saveIfAbsent('user-1', new Map([['academia', 'saude']]));
+    await repository.saveIfAbsent('user-2', new Map([['academia', 'lazer']]));
 
-    const found = await repository.findByKeys(['academia']);
+    expect(await repository.findByKeys('user-1', ['academia'])).toEqual(
+      new Map([['academia', 'saude']]),
+    );
+    expect(await repository.findByKeys('user-2', ['academia'])).toEqual(
+      new Map([['academia', 'lazer']]),
+    );
+  });
+
+  it('keeps the first category when the same user saves the same key again', async () => {
+    await repository.saveIfAbsent('user-1', new Map([['academia', 'saude']]));
+    await repository.saveIfAbsent('user-1', new Map([['academia', 'lazer']]));
+
+    const found = await repository.findByKeys('user-1', ['academia']);
 
     expect(found.get('academia')).toBe('saude');
   });
 
   it('does nothing for empty inputs', async () => {
-    await repository.saveIfAbsent(new Map());
+    await repository.saveIfAbsent('user-1', new Map());
 
-    expect(await repository.findByKeys([])).toEqual(new Map());
+    expect(await repository.findByKeys('user-1', [])).toEqual(new Map());
   });
 
   it('stores keys with quotes and symbols as plain values', async () => {
     const key = "pão d'açúcar'); drop table transaction_categories; --";
 
-    await repository.saveIfAbsent(new Map([[key, 'alimentacao']]));
+    await repository.saveIfAbsent('user-1', new Map([[key, 'alimentacao']]));
 
-    expect(await repository.findByKeys([key])).toEqual(
+    expect(await repository.findByKeys('user-1', [key])).toEqual(
       new Map([[key, 'alimentacao']]),
     );
   });
 
   it('rejects a category outside the allowed list', async () => {
     await expect(
-      repository.saveIfAbsent(new Map([['tesouro', 'investimentos' as never]])),
+      repository.saveIfAbsent(
+        'user-1',
+        new Map([['tesouro', 'investimentos' as never]]),
+      ),
     ).rejects.toThrow();
   });
 });

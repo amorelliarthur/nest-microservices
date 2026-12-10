@@ -91,9 +91,13 @@ export const createFinancialTools = (
   categorizer: Pick<TransactionCategorizer, 'categorize'>,
 ): Tool[] => {
   // A categoria é um complemento: se falhar, a lista de transações continua disponível
-  const categorizeSpending = async (spending: FinancialTransaction[]) => {
+  const categorizeSpending = async (
+    userId: string,
+    spending: FinancialTransaction[],
+  ) => {
     try {
       return await categorizer.categorize(
+        userId,
         spending.map((t) => t.description ?? ''),
       );
     } catch (error) {
@@ -175,7 +179,7 @@ export const createFinancialTools = (
 
           // Todos os gastos do período, não só os exibidos: os totais por categoria cobrem tudo
           const spending = sorted.filter((t) => t.type === 'WITHDRAWAL');
-          const categories = await categorizeSpending(spending);
+          const categories = await categorizeSpending(caller.userId, spending);
           const categoryOf = (t: FinancialTransaction) =>
             categories?.get(t.description ?? '') ?? 'outros';
 

@@ -34,7 +34,7 @@ Quando o assistente lista as transações de uma conta, cada gasto (saque) receb
 
 ## Por que a categoria de um gasto não muda
 
-Na primeira vez em que uma descrição de gasto é classificada, a categoria fica guardada. Depois disso, a mesma descrição recebe sempre a mesma categoria, mesmo escrita com letras maiúsculas ou minúsculas diferentes ou com espaços a mais. Se a classificação estiver indisponível, o assistente informa os totais sem a divisão por categoria.
+Na primeira vez em que uma descrição de gasto de um usuário é classificada, a categoria fica guardada para esse usuário. Depois disso, a mesma descrição recebe sempre a mesma categoria nas respostas desse usuário, mesmo escrita com letras maiúsculas ou minúsculas diferentes ou com espaços a mais. As categorias de um usuário não afetam as de outro. Se a classificação estiver indisponível, o assistente informa os totais sem a divisão por categoria.
 
 ## Necessidades e desejos nas respostas do assistente
 
