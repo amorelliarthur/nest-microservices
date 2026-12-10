@@ -6,6 +6,7 @@ import { FinancialServiceError } from '../../../financial/domain/financial-servi
 import type { FinancialTransaction } from '../../../financial/domain/financial.types';
 import type { TransactionCategorizer } from '../../../transactions/application/transaction-categorizer';
 import type { TransactionCategory } from '../../../transactions/domain/transaction-category';
+import { TooManyNewDescriptionsError } from '../../../transactions/domain/too-many-new-descriptions.error';
 import { defineTool } from './tool';
 import type { Tool } from './tool';
 import { ToolError } from './tool.error';
@@ -101,6 +102,11 @@ export const createFinancialTools = (
         spending.map((t) => t.description ?? ''),
       );
     } catch (error) {
+      // Limite de custo, não falha: as próximas chamadas continuam a classificação
+      if (error instanceof TooManyNewDescriptionsError) {
+        logger.warn(`Categories unavailable for now: ${error.message}`);
+        return null;
+      }
       const cause = error instanceof Error ? error : new Error(String(error));
       logger.error(
         `Could not categorize transactions: ${cause.message}`,

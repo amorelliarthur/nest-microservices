@@ -8,6 +8,7 @@ import type {
 } from '../../../financial/domain/financial.types';
 import { FakeFinancialClient } from '../../../financial/testing/fake-financial.client';
 import type { TransactionCategory } from '../../../transactions/domain/transaction-category';
+import { TooManyNewDescriptionsError } from '../../../transactions/domain/too-many-new-descriptions.error';
 import type { TransactionCategorizer } from '../../../transactions/application/transaction-categorizer';
 import { createFinancialTools, MAX_TRANSACTIONS } from './financial-tools';
 import { ToolRegistry } from './tool-registry';
@@ -352,6 +353,33 @@ describe('financial tools', () => {
       expect.stringContaining('database is down'),
       failure.stack,
     );
+    error.mockRestore();
+  });
+
+  it('list_transactions returns no categories and logs a warning when there are too many new descriptions', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    const limited: Categorizer = {
+      categorize: () => Promise.reject(new TooManyNewDescriptionsError(7)),
+    };
+
+    const output = outputOf(
+      await run(
+        makeSut(
+          withTransactions([
+            tx('cinema', 'WITHDRAWAL', 45, '2026-10-03T10:00:00Z'),
+          ]),
+          limited,
+        ),
+        'list_transactions',
+        { accountId: 'acc-1' },
+      ),
+    );
+
+    expect(output.spendingByCategory).toBeNull();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('7'));
+    expect(error).not.toHaveBeenCalled();
+    warn.mockRestore();
     error.mockRestore();
   });
 

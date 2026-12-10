@@ -1,6 +1,7 @@
 import { StructuredOutputService } from '../../llm/application/structured-output.service';
 import { FakeLlmProvider } from '../../llm/testing/fake-llm.provider';
 import type { TransactionCategory } from '../domain/transaction-category';
+import { TooManyNewDescriptionsError } from '../domain/too-many-new-descriptions.error';
 import { FakeTransactionCategoryRepository } from '../testing/fake-transaction-category.repository';
 import { ClassifyTransactionsBatchUseCase } from './classify-transactions-batch.use-case';
 import {
@@ -27,6 +28,14 @@ const USER = 'user-1';
 
 const reply = (items: { id: number; category: string }[]) =>
   JSON.stringify({ items });
+
+const allLazer = (count: number) =>
+  reply(
+    Array.from({ length: count }, (_, i) => ({
+      id: i + 1,
+      category: 'lazer',
+    })),
+  );
 
 const sentDescriptions = (llm: FakeLlmProvider, request = 0) =>
   (
@@ -146,13 +155,6 @@ describe('TransactionCategorizer', () => {
       { length: CLASSIFICATION_BATCH_SIZE + 1 },
       (_, i) => `Loja ${i}`,
     );
-    const allLazer = (count: number) =>
-      reply(
-        Array.from({ length: count }, (_, i) => ({
-          id: i + 1,
-          category: 'lazer',
-        })),
-      );
     const { llm, categorizer } = makeSut([
       allLazer(CLASSIFICATION_BATCH_SIZE),
       allLazer(1),
@@ -165,6 +167,42 @@ describe('TransactionCategorizer', () => {
       `Loja ${CLASSIFICATION_BATCH_SIZE}`,
     ]);
     expect(result.size).toBe(CLASSIFICATION_BATCH_SIZE + 1);
+  });
+
+  it('stores each batch as soon as it is classified, so a later failure keeps the earlier ones', async () => {
+    const descriptions = Array.from({ length: 51 }, (_, i) => `Loja ${i}`);
+    const { repository, categorizer } = makeSut([
+      allLazer(50),
+      'not json',
+      'not json',
+    ]);
+
+    await expect(categorizer.categorize(USER, descriptions)).rejects.toThrow();
+
+    expect(repository.storedFor(USER).size).toBe(50);
+  });
+
+  it('classifies at most 2 new batches per call, stores them and reports how many descriptions are left', async () => {
+    const descriptions = Array.from({ length: 101 }, (_, i) => `Loja ${i}`);
+    const { llm, repository, categorizer } = makeSut([
+      allLazer(50),
+      allLazer(50),
+      allLazer(1),
+    ]);
+
+    const error = await categorizer
+      .categorize(USER, descriptions)
+      .catch((e: unknown) => e as TooManyNewDescriptionsError);
+
+    expect(error).toBeInstanceOf(TooManyNewDescriptionsError);
+    expect(error.remaining).toBe(1);
+    expect(llm.requests).toHaveLength(2);
+    expect(repository.storedFor(USER).size).toBe(100);
+
+    // A próxima chamada continua de onde parou
+    const result = await categorizer.categorize(USER, descriptions);
+    expect(llm.requests).toHaveLength(3);
+    expect(result.size).toBe(101);
   });
 
   it('stores nothing when the classification fails', async () => {

@@ -1,11 +1,15 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { TransactionCategory } from '../domain/transaction-category';
+import { TooManyNewDescriptionsError } from '../domain/too-many-new-descriptions.error';
 import { TRANSACTION_CATEGORY_REPOSITORY } from '../domain/transaction-category-repository.port';
 import type { TransactionCategoryRepository } from '../domain/transaction-category-repository.port';
 import { ClassifyTransactionsBatchUseCase } from './classify-transactions-batch.use-case';
 
 // Limita o tamanho de cada pedido ao modelo (resposta longa demais tende a vir incompleta)
 export const CLASSIFICATION_BATCH_SIZE = 50;
+
+// Limite de custo e de tempo por chamada: no máximo 100 descrições novas
+export const MAX_NEW_BATCHES_PER_CALL = 2;
 
 // NFC junta acentos escritos de formas diferentes; caixa e espaços não mudam a categoria
 export const normalizeDescription = (description: string): string =>
@@ -38,26 +42,32 @@ export class TransactionCategorizer {
     const categoryByKey = await this.repository.findByKeys(userId, keys);
 
     const missingKeys = keys.filter((key) => !categoryByKey.has(key));
-    if (missingKeys.length > 0) {
-      const newCategories = new Map<string, TransactionCategory>();
-      // Em sequência: todos os lotes precisam dar certo antes de gravar qualquer um
-      for (let i = 0; i < missingKeys.length; i += CLASSIFICATION_BATCH_SIZE) {
-        const batchKeys = missingKeys.slice(i, i + CLASSIFICATION_BATCH_SIZE);
-        const classified = await this.classifyBatch.execute(
-          batchKeys.map((key) => representativeByKey.get(key)!),
-        );
-        for (const key of batchKeys) {
-          newCategories.set(
+    const allowed = CLASSIFICATION_BATCH_SIZE * MAX_NEW_BATCHES_PER_CALL;
+
+    // Em sequência, gravando cada lote assim que ele dá certo: uma falha depois não desperdiça os anteriores
+    const toClassify = missingKeys.slice(0, allowed);
+    for (let i = 0; i < toClassify.length; i += CLASSIFICATION_BATCH_SIZE) {
+      const batchKeys = toClassify.slice(i, i + CLASSIFICATION_BATCH_SIZE);
+      const classified = await this.classifyBatch.execute(
+        batchKeys.map((key) => representativeByKey.get(key)!),
+      );
+      // Usa o que ficou gravado: outra requisição pode ter guardado uma categoria antes desta
+      const stored = await this.repository.saveIfAbsent(
+        userId,
+        new Map(
+          batchKeys.map((key) => [
             key,
             classified.get(representativeByKey.get(key)!)!,
-          );
-        }
-      }
-      // Usa o que ficou gravado: outra requisição pode ter guardado uma categoria antes desta
-      const stored = await this.repository.saveIfAbsent(userId, newCategories);
+          ]),
+        ),
+      );
       for (const [key, category] of stored) {
         categoryByKey.set(key, category);
       }
+    }
+
+    if (missingKeys.length > allowed) {
+      throw new TooManyNewDescriptionsError(missingKeys.length - allowed);
     }
 
     // Sem descrição não há o que classificar
