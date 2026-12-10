@@ -75,6 +75,23 @@ describe('PgTransactionCategoryRepository (integration)', () => {
     );
   });
 
+  it('saves overlapping keys from simultaneous requests without deadlocking', async () => {
+    const keys = Array.from({ length: 500 }, (_, i) => `loja ${i}`);
+    const categories = (ordered: string[]) =>
+      new Map(ordered.map((key) => [key, 'lazer' as const]));
+
+    for (let round = 0; round < 5; round++) {
+      await pool.query('TRUNCATE transaction_categories');
+      // Mesmas chaves em ordens opostas: sem ordem estável, cada INSERT trava o que o outro precisa
+      const results = await Promise.all([
+        repository.saveIfAbsent('user-1', categories(keys)),
+        repository.saveIfAbsent('user-1', categories([...keys].reverse())),
+      ]);
+
+      expect(results.map((stored) => stored.size)).toEqual([500, 500]);
+    }
+  });
+
   it('does nothing for empty inputs', async () => {
     expect(await repository.saveIfAbsent('user-1', new Map())).toEqual(
       new Map(),

@@ -25,7 +25,9 @@ export class PgTransactionCategoryRepository implements TransactionCategoryRepos
   }
 
   // Uma única consulta. No conflito, o UPDATE regrava a categoria existente (sem mudá-la)
-  // só para o RETURNING devolver a linha: com DO NOTHING, as chaves já gravadas não voltariam
+  // só para o RETURNING devolver a linha: com DO NOTHING, as chaves já gravadas não voltariam.
+  // O ORDER BY trava as linhas sempre na mesma ordem: sem ele, duas gravações simultâneas
+  // com chaves em comum em ordens diferentes podem entrar em deadlock
   async saveIfAbsent(
     userId: string,
     categories: Map<string, TransactionCategory>,
@@ -34,7 +36,9 @@ export class PgTransactionCategoryRepository implements TransactionCategoryRepos
 
     const { rows } = await this.pool.query<CategoryRow>(
       `INSERT INTO transaction_categories (user_id, description_key, category)
-       SELECT $1, * FROM unnest($2::text[], $3::text[])
+       SELECT $1, t.description_key, t.category
+       FROM unnest($2::text[], $3::text[]) AS t(description_key, category)
+       ORDER BY t.description_key
        ON CONFLICT (user_id, description_key)
          DO UPDATE SET category = transaction_categories.category
        RETURNING description_key, category`,
