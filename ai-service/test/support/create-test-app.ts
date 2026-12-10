@@ -6,7 +6,7 @@ import { FINANCIAL_CLIENT } from '../../src/financial/domain/financial-client.po
 import type { FinancialClient } from '../../src/financial/domain/financial-client.port';
 import { FakeFinancialClient } from '../../src/financial/testing/fake-financial.client';
 import { KNOWLEDGE_REPOSITORY } from '../../src/knowledge/domain/knowledge-repository.port';
-import { PG_POOL } from '../../src/knowledge/infra/pg-pool.provider';
+import { PG_POOL } from '../../src/shared/database/pg-pool.provider';
 import { InternalTokenVerifier } from '../../src/shared/auth/internal-token.verifier';
 import { createInternalTokenTestKit } from '../../src/shared/auth/testing/internal-token.testing';
 import { FakeKnowledgeRepository } from '../../src/knowledge/testing/fake-knowledge.repository';
