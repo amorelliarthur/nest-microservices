@@ -3,7 +3,10 @@ import { FakeLlmProvider } from '../../llm/testing/fake-llm.provider';
 import type { TransactionCategory } from '../domain/transaction-category';
 import { FakeTransactionCategoryRepository } from '../testing/fake-transaction-category.repository';
 import { ClassifyTransactionsBatchUseCase } from './classify-transactions-batch.use-case';
-import { TransactionCategorizer } from './transaction-categorizer';
+import {
+  CLASSIFICATION_BATCH_SIZE,
+  TransactionCategorizer,
+} from './transaction-categorizer';
 
 const makeSut = (
   replies: string[] = [],
@@ -21,9 +24,9 @@ const makeSut = (
 const reply = (items: { id: number; category: string }[]) =>
   JSON.stringify({ items });
 
-const sentDescriptions = (llm: FakeLlmProvider) =>
+const sentDescriptions = (llm: FakeLlmProvider, request = 0) =>
   (
-    JSON.parse(llm.requests[0].messages[0].content) as {
+    JSON.parse(llm.requests[request].messages[0].content) as {
       description: string;
     }[]
   ).map((item) => item.description);
@@ -99,6 +102,32 @@ describe('TransactionCategorizer', () => {
     );
     expect(llm.requests).toHaveLength(0);
     expect(repository.stored.size).toBe(0);
+  });
+
+  it('sends at most CLASSIFICATION_BATCH_SIZE descriptions per call to the model', async () => {
+    const descriptions = Array.from(
+      { length: CLASSIFICATION_BATCH_SIZE + 1 },
+      (_, i) => `Loja ${i}`,
+    );
+    const allLazer = (count: number) =>
+      reply(
+        Array.from({ length: count }, (_, i) => ({
+          id: i + 1,
+          category: 'lazer',
+        })),
+      );
+    const { llm, categorizer } = makeSut([
+      allLazer(CLASSIFICATION_BATCH_SIZE),
+      allLazer(1),
+    ]);
+
+    const result = await categorizer.categorize(descriptions);
+
+    expect(llm.requests).toHaveLength(2);
+    expect(sentDescriptions(llm, 1)).toEqual([
+      `Loja ${CLASSIFICATION_BATCH_SIZE}`,
+    ]);
+    expect(result.size).toBe(CLASSIFICATION_BATCH_SIZE + 1);
   });
 
   it('stores nothing when the classification fails', async () => {

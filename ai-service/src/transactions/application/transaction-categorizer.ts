@@ -4,6 +4,9 @@ import { TRANSACTION_CATEGORY_REPOSITORY } from '../domain/transaction-category-
 import type { TransactionCategoryRepository } from '../domain/transaction-category-repository.port';
 import { ClassifyTransactionsBatchUseCase } from './classify-transactions-batch.use-case';
 
+// Limita o tamanho de cada pedido ao modelo (resposta longa demais tende a vir incompleta)
+export const CLASSIFICATION_BATCH_SIZE = 50;
+
 // NFC junta acentos escritos de formas diferentes; caixa e espaços não mudam a categoria
 export const normalizeDescription = (description: string): string =>
   description.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -34,15 +37,20 @@ export class TransactionCategorizer {
 
     const missingKeys = keys.filter((key) => !categoryByKey.has(key));
     if (missingKeys.length > 0) {
-      const classified = await this.classifyBatch.execute(
-        missingKeys.map((key) => representativeByKey.get(key)!),
-      );
-      const newCategories = new Map(
-        missingKeys.map((key) => [
-          key,
-          classified.get(representativeByKey.get(key)!)!,
-        ]),
-      );
+      const newCategories = new Map<string, TransactionCategory>();
+      // Em sequência: todos os lotes precisam dar certo antes de gravar qualquer um
+      for (let i = 0; i < missingKeys.length; i += CLASSIFICATION_BATCH_SIZE) {
+        const batchKeys = missingKeys.slice(i, i + CLASSIFICATION_BATCH_SIZE);
+        const classified = await this.classifyBatch.execute(
+          batchKeys.map((key) => representativeByKey.get(key)!),
+        );
+        for (const key of batchKeys) {
+          newCategories.set(
+            key,
+            classified.get(representativeByKey.get(key)!)!,
+          );
+        }
+      }
       await this.repository.saveIfAbsent(newCategories);
       for (const [key, category] of newCategories) {
         categoryByKey.set(key, category);
