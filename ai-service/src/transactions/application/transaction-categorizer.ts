@@ -53,8 +53,9 @@ export class TransactionCategorizer {
           );
         }
       }
-      await this.repository.saveIfAbsent(userId, newCategories);
-      for (const [key, category] of newCategories) {
+      // Usa o que ficou gravado: outra requisição pode ter guardado uma categoria antes desta
+      const stored = await this.repository.saveIfAbsent(userId, newCategories);
+      for (const [key, category] of stored) {
         categoryByKey.set(key, category);
       }
     }

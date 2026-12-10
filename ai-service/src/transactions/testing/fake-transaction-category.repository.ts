@@ -34,13 +34,15 @@ export class FakeTransactionCategoryRepository implements TransactionCategoryRep
   saveIfAbsent(
     userId: string,
     categories: Map<string, TransactionCategory>,
-  ): Promise<void> {
+  ): Promise<Map<string, TransactionCategory>> {
     const stored =
       this.byUser.get(userId) ?? new Map<string, TransactionCategory>();
     for (const [key, category] of categories) {
       if (!stored.has(key)) stored.set(key, category);
     }
     this.byUser.set(userId, stored);
-    return Promise.resolve();
+    return Promise.resolve(
+      new Map([...categories.keys()].map((key) => [key, stored.get(key)!])),
+    );
   }
 }

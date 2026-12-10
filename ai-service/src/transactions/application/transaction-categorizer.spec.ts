@@ -59,6 +59,25 @@ describe('TransactionCategorizer', () => {
     expect(repository.storedFor(USER).get('academia')).toBe('saude');
   });
 
+  it('answers with the category another request stored first, not with its own classification', async () => {
+    const { categorizer, repository } = makeSut([
+      reply([{ id: 1, category: 'lazer' }]),
+    ]);
+    // Outra requisição grava a categoria entre a leitura e a gravação desta
+    const findByKeys = repository.findByKeys.bind(repository);
+    jest
+      .spyOn(repository, 'findByKeys')
+      .mockImplementationOnce(async (userId, keys) => {
+        const found = await findByKeys(userId, keys);
+        await repository.saveIfAbsent(userId, new Map([['cinema', 'saude']]));
+        return found;
+      });
+
+    const result = await categorizer.categorize(USER, ['Cinema']);
+
+    expect(result.get('Cinema')).toBe('saude');
+  });
+
   it('matches descriptions that differ only in case, accents form and spacing', async () => {
     const { llm, categorizer } = makeSut([], {
       'padaria são joão': 'alimentacao',

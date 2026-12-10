@@ -24,18 +24,22 @@ export class PgTransactionCategoryRepository implements TransactionCategoryRepos
     return new Map(rows.map((row) => [row.description_key, row.category]));
   }
 
-  // Uma única consulta; DO NOTHING mantém a categoria já gravada, inclusive entre requisições simultâneas
+  // Uma única consulta. No conflito, o UPDATE regrava a categoria existente (sem mudá-la)
+  // só para o RETURNING devolver a linha: com DO NOTHING, as chaves já gravadas não voltariam
   async saveIfAbsent(
     userId: string,
     categories: Map<string, TransactionCategory>,
-  ): Promise<void> {
-    if (categories.size === 0) return;
+  ): Promise<Map<string, TransactionCategory>> {
+    if (categories.size === 0) return new Map();
 
-    await this.pool.query(
+    const { rows } = await this.pool.query<CategoryRow>(
       `INSERT INTO transaction_categories (user_id, description_key, category)
        SELECT $1, * FROM unnest($2::text[], $3::text[])
-       ON CONFLICT (user_id, description_key) DO NOTHING`,
+       ON CONFLICT (user_id, description_key)
+         DO UPDATE SET category = transaction_categories.category
+       RETURNING description_key, category`,
       [userId, [...categories.keys()], [...categories.values()]],
     );
+    return new Map(rows.map((row) => [row.description_key, row.category]));
   }
 }

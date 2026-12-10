@@ -7,11 +7,12 @@ export interface TransactionCategoryRepository {
     userId: string,
     keys: string[],
   ): Promise<Map<string, TransactionCategory>>;
-  // A primeira categoria gravada vence: uma chave existente nunca é sobrescrita
+  // A primeira categoria gravada vence: uma chave existente nunca é sobrescrita.
+  // Devolve o que ficou gravado para cada chave, que pode ser a categoria de outra requisição
   saveIfAbsent(
     userId: string,
     categories: Map<string, TransactionCategory>,
-  ): Promise<void>;
+  ): Promise<Map<string, TransactionCategory>>;
 }
 
 export const TRANSACTION_CATEGORY_REPOSITORY = Symbol(

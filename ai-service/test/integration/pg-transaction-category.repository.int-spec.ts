@@ -51,9 +51,29 @@ describe('PgTransactionCategoryRepository (integration)', () => {
     expect(found.get('academia')).toBe('saude');
   });
 
-  it('does nothing for empty inputs', async () => {
-    await repository.saveIfAbsent('user-1', new Map());
+  it('returns the categories that ended up stored, keeping the existing one on conflict', async () => {
+    await repository.saveIfAbsent('user-1', new Map([['academia', 'saude']]));
 
+    const stored = await repository.saveIfAbsent(
+      'user-1',
+      new Map([
+        ['academia', 'lazer'],
+        ['cinema', 'lazer'],
+      ]),
+    );
+
+    expect(stored).toEqual(
+      new Map([
+        ['academia', 'saude'],
+        ['cinema', 'lazer'],
+      ]),
+    );
+  });
+
+  it('does nothing for empty inputs', async () => {
+    expect(await repository.saveIfAbsent('user-1', new Map())).toEqual(
+      new Map(),
+    );
     expect(await repository.findByKeys('user-1', [])).toEqual(new Map());
   });
 
