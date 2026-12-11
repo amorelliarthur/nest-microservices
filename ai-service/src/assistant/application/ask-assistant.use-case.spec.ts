@@ -3,7 +3,13 @@ import type { ToolCall } from '../../llm/domain/llm-provider.port';
 import { FakeLlmProvider } from '../../llm/testing/fake-llm.provider';
 import type { FakeReply } from '../../llm/testing/fake-llm.provider';
 import { AgentLoopLimitError } from '../domain/agent-loop-limit.error';
-import { AskAssistantUseCase, MAX_ITERATIONS } from './ask-assistant.use-case';
+import { ConversationNotFoundError } from '../domain/conversation-not-found.error';
+import { FakeConversationRepository } from '../testing/fake-conversation.repository';
+import {
+  AskAssistantUseCase,
+  MAX_HISTORY_TURNS,
+  MAX_ITERATIONS,
+} from './ask-assistant.use-case';
 import { defineTool } from './tools/tool';
 import { ToolRegistry } from './tools/tool-registry';
 
@@ -46,14 +52,18 @@ const toolCall = (
 
 const caller = { userId: 'user-1', internalToken: 'internal-token-1' };
 
-const makeSut = (replies: FakeReply[]) => {
+const makeSut = (
+  replies: FakeReply[],
+  conversations = new FakeConversationRepository(),
+) => {
   const llm = new FakeLlmProvider(replies);
   const useCase = new AskAssistantUseCase(
     llm,
     new ToolRegistry([getValueTool, findDocTool]),
     () => new Date('2026-10-20T12:00:00Z'),
+    conversations,
   );
-  return { llm, useCase };
+  return { llm, useCase, conversations };
 };
 
 describe('AskAssistantUseCase', () => {
@@ -61,6 +71,7 @@ describe('AskAssistantUseCase', () => {
     const { llm, useCase } = makeSut(['Olá! Como posso ajudar?']);
 
     await expect(useCase.execute('Oi', caller)).resolves.toEqual({
+      conversationId: expect.any(String),
       answer: 'Olá! Como posso ajudar?',
       sources: [],
       toolsUsed: [],
@@ -95,6 +106,7 @@ describe('AskAssistantUseCase', () => {
     ]);
 
     await expect(useCase.execute('Qual o valor?', caller)).resolves.toEqual({
+      conversationId: expect.any(String),
       answer: 'O valor é a-user-1.',
       sources: [],
       toolsUsed: ['get_value'],
@@ -165,6 +177,7 @@ describe('AskAssistantUseCase', () => {
     ]);
 
     await expect(useCase.execute('Pergunta', caller)).resolves.toEqual({
+      conversationId: expect.any(String),
       answer: 'Texto [1].',
       sources: [{ id: 1, document: 'Documento', section: 'Seção' }],
       toolsUsed: ['find_doc'],
@@ -190,5 +203,87 @@ describe('AskAssistantUseCase', () => {
       AgentLoopLimitError,
     );
     expect(llm.requests).toHaveLength(MAX_ITERATIONS);
+  });
+
+  describe('conversation memory', () => {
+    it('starts a new conversation and stores the question with the final answer', async () => {
+      const { useCase, conversations } = makeSut([
+        { toolCalls: [toolCall('find_doc', {})] },
+        'Texto [doc#secao].',
+      ]);
+
+      const result = await useCase.execute('Primeira pergunta', caller);
+
+      expect(conversations.turnsOf(result.conversationId)).toEqual([
+        { question: 'Primeira pergunta', answer: 'Texto [1].' },
+      ]);
+    });
+
+    it('sends the earlier turns before the new question, without tool results', async () => {
+      const conversations = new FakeConversationRepository();
+      const id = await conversations.start('user-1');
+      await conversations.addTurn('user-1', id, {
+        question: 'Quais são minhas contas?',
+        answer: 'Você tem uma conta corrente.',
+      });
+      const { llm, useCase } = makeSut(['R$ 10,00.'], conversations);
+
+      const result = await useCase.execute('E o saldo dela?', caller, id);
+
+      expect(result.conversationId).toBe(id);
+      expect(llm.requests[0].messages).toEqual([
+        { role: 'user', content: 'Quais são minhas contas?' },
+        { role: 'assistant', content: 'Você tem uma conta corrente.' },
+        { role: 'user', content: 'E o saldo dela?' },
+      ]);
+      expect(conversations.turnsOf(id)).toHaveLength(2);
+    });
+
+    it('sends at most the most recent turns', async () => {
+      const conversations = new FakeConversationRepository();
+      const id = await conversations.start('user-1');
+      for (let i = 1; i <= MAX_HISTORY_TURNS + 2; i++) {
+        await conversations.addTurn('user-1', id, {
+          question: `pergunta ${i}`,
+          answer: `resposta ${i}`,
+        });
+      }
+      const { llm, useCase } = makeSut(['Ok'], conversations);
+
+      await useCase.execute('Nova pergunta', caller, id);
+
+      const { messages } = llm.requests[0];
+      expect(messages).toHaveLength(MAX_HISTORY_TURNS * 2 + 1);
+      expect(messages[0]).toEqual({ role: 'user', content: 'pergunta 3' });
+    });
+
+    it('tells the model that amounts from earlier turns may be out of date', async () => {
+      const { llm, useCase } = makeSut(['Ok']);
+
+      await useCase.execute('Oi', caller);
+
+      expect(llm.requests[0].system).toContain('out of date');
+    });
+
+    it('rejects a conversation of another user without calling the model', async () => {
+      const conversations = new FakeConversationRepository();
+      const id = await conversations.start('user-2');
+      const { llm, useCase } = makeSut(['Ok'], conversations);
+
+      await expect(useCase.execute('Oi', caller, id)).rejects.toThrow(
+        ConversationNotFoundError,
+      );
+      expect(llm.requests).toHaveLength(0);
+      expect(conversations.turnsOf(id)).toEqual([]);
+    });
+
+    it('does not store a turn when the answer fails', async () => {
+      const conversations = new FakeConversationRepository();
+      const id = await conversations.start('user-1');
+      const { useCase } = makeSut([new Error('boom')], conversations);
+
+      await expect(useCase.execute('Oi', caller, id)).rejects.toThrow('boom');
+      expect(conversations.turnsOf(id)).toEqual([]);
+    });
   });
 });

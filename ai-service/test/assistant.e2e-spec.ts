@@ -2,6 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { MAX_ITERATIONS } from '../src/assistant/application/ask-assistant.use-case';
+import { FakeConversationRepository } from '../src/assistant/testing/fake-conversation.repository';
 import { FakeFinancialClient } from '../src/financial/testing/fake-financial.client';
 import { FakeKnowledgeRepository } from '../src/knowledge/testing/fake-knowledge.repository';
 import { LlmProviderError } from '../src/llm/domain/llm-provider.error';
@@ -37,16 +38,18 @@ describe('POST /assistant/ask (e2e)', () => {
       'Você tem uma conta corrente com saldo de R$ 1.500,50.',
     ]);
 
-    await request(app.getHttpServer())
+    const response = await request(app.getHttpServer())
       .post('/assistant/ask')
       .set(authHeaders('user-1'))
       .send({ question: 'Quais são minhas contas?' })
-      .expect(200)
-      .expect({
-        answer: 'Você tem uma conta corrente com saldo de R$ 1.500,50.',
-        sources: [],
-        toolsUsed: ['list_accounts'],
-      });
+      .expect(200);
+
+    expect(response.body).toEqual({
+      conversationId: expect.any(String) as unknown,
+      answer: 'Você tem uma conta corrente com saldo de R$ 1.500,50.',
+      sources: [],
+      toolsUsed: ['list_accounts'],
+    });
 
     expect(llm.requests[1].messages[2]).toMatchObject({
       role: 'tool',
@@ -285,22 +288,24 @@ describe('POST /assistant/ask (e2e)', () => {
       knowledge,
     }));
 
-    await request(app.getHttpServer())
+    const response = await request(app.getHttpServer())
       .post('/assistant/ask')
       .set(authHeaders('user-1'))
       .send({ question: 'Posso transferir para a mesma conta?' })
-      .expect(200)
-      .expect({
-        answer: 'Não, transferências para a mesma conta são recusadas [1].',
-        sources: [
-          {
-            id: 1,
-            document: 'Transações',
-            section: 'Transferência para a mesma conta',
-          },
-        ],
-        toolsUsed: ['search_knowledge'],
-      });
+      .expect(200);
+
+    expect(response.body).toEqual({
+      conversationId: expect.any(String) as unknown,
+      answer: 'Não, transferências para a mesma conta são recusadas [1].',
+      sources: [
+        {
+          id: 1,
+          document: 'Transações',
+          section: 'Transferência para a mesma conta',
+        },
+      ],
+      toolsUsed: ['search_knowledge'],
+    });
 
     expect(llm.requests[1].messages[2]).toMatchObject({
       role: 'tool',
@@ -309,5 +314,73 @@ describe('POST /assistant/ask (e2e)', () => {
     expect(JSON.stringify(llm.requests[1].messages[2])).toContain(
       'Transferência para a mesma conta',
     );
+  });
+
+  describe('conversation memory', () => {
+    it('continues a conversation with the earlier turns as context', async () => {
+      ({ app, llm, authHeaders } = await createTestApp({
+        llmReplies: ['Você tem uma conta corrente.', 'Ela é a acc-1.'],
+        financial,
+      }));
+      const headers = authHeaders('user-1');
+
+      const first = await request(app.getHttpServer())
+        .post('/assistant/ask')
+        .set(headers)
+        .send({ question: 'Quais são minhas contas?' })
+        .expect(200);
+
+      const second = await request(app.getHttpServer())
+        .post('/assistant/ask')
+        .set(headers)
+        .send({
+          question: 'Qual é o id dela?',
+          conversationId: (first.body as { conversationId: string })
+            .conversationId,
+        })
+        .expect(200);
+
+      const { conversationId } = first.body as { conversationId: string };
+      expect(second.body).toMatchObject({ conversationId });
+      expect(llm.requests[1].messages).toEqual([
+        { role: 'user', content: 'Quais são minhas contas?' },
+        { role: 'assistant', content: 'Você tem uma conta corrente.' },
+        { role: 'user', content: 'Qual é o id dela?' },
+      ]);
+    });
+
+    it('returns 404 for a conversation of another user, without calling the model', async () => {
+      const conversations = new FakeConversationRepository();
+      const id = await conversations.start('user-2');
+      ({ app, llm, authHeaders } = await createTestApp({
+        llmReplies: ['Ok'],
+        financial,
+        conversations,
+      }));
+
+      const response = await request(app.getHttpServer())
+        .post('/assistant/ask')
+        .set(authHeaders('user-1'))
+        .send({ question: 'Continue a conversa', conversationId: id })
+        .expect(404);
+
+      expect(response.body).toEqual({
+        statusCode: 404,
+        message: 'Conversation not found',
+      });
+      expect(llm.requests).toHaveLength(0);
+    });
+
+    it('returns 400 for a conversationId that is not a uuid', async () => {
+      await createApp([]);
+
+      await request(app.getHttpServer())
+        .post('/assistant/ask')
+        .set(authHeaders('user-1'))
+        .send({ question: 'Quais são minhas contas?', conversationId: 'abc' })
+        .expect(400);
+
+      expect(llm.requests).toHaveLength(0);
+    });
   });
 });
