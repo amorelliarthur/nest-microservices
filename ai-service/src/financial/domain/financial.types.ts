@@ -14,3 +14,17 @@ export interface FinancialTransaction {
   description: string | null;
   createdAt: Date;
 }
+
+export interface NewFinancialTransaction {
+  accountId: string;
+  type: FinancialTransactionType;
+  amount: number;
+  description?: string;
+  targetAccountId?: string;
+}
+
+// O financial grava a transação como PENDING e a processa depois, numa fila
+export interface CreatedFinancialTransaction {
+  transactionId: string;
+  status: 'PENDING';
+}

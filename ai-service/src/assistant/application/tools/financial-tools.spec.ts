@@ -101,6 +101,7 @@ const flakyClient = (failures: FinancialServiceError[]) => {
       return failure ? Promise.reject(failure) : fake.listAccounts(c);
     },
     listTransactions: (c, id) => fake.listTransactions(c, id),
+    createTransaction: (c, t) => fake.createTransaction(c, t),
   };
   return { client, calls: () => calls };
 };
@@ -421,6 +422,8 @@ describe('financial tools', () => {
       listAccounts: () => Promise.reject(new FinancialServiceError('HTTP 500')),
       listTransactions: () =>
         Promise.reject(new FinancialServiceError('HTTP 500')),
+      createTransaction: () =>
+        Promise.reject(new FinancialServiceError('HTTP 500')),
     };
 
     await expect(run(makeSut(failing), 'list_accounts')).resolves.toEqual({
@@ -437,6 +440,7 @@ describe('financial tools', () => {
     const failing: FinancialClient = {
       listAccounts: () => Promise.reject(failure),
       listTransactions: () => Promise.reject(failure),
+      createTransaction: () => Promise.reject(failure),
     };
 
     await run(makeSut(failing), 'list_accounts');

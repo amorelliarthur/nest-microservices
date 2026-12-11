@@ -6,11 +6,14 @@ import { formatZodIssues } from '../../shared/zod/format-zod-issues';
 import type { FinancialClient } from '../domain/financial-client.port';
 import { FinancialServiceError } from '../domain/financial-service.error';
 import type {
+  CreatedFinancialTransaction,
   FinancialAccount,
   FinancialTransaction,
+  NewFinancialTransaction,
 } from '../domain/financial.types';
 import {
   accountResponseSchema,
+  createdTransactionResponseSchema,
   transactionResponseSchema,
 } from './financial-response.schemas';
 
@@ -70,16 +73,54 @@ export class HttpFinancialClient implements FinancialClient {
       }));
   }
 
-  private async get<T>(
+  async createTransaction(
+    caller: Caller,
+    transaction: NewFinancialTransaction,
+  ): Promise<CreatedFinancialTransaction> {
+    try {
+      return await this.request(
+        '/transactions',
+        caller,
+        createdTransactionResponseSchema,
+        { method: 'POST', body: transaction },
+      );
+    } catch (error) {
+      // Criar não é idempotente: depois de um timeout ou 5xx, a transação pode ter sido
+      // criada, e repetir a chamada poderia movimentar o dinheiro duas vezes
+      if (error instanceof FinancialServiceError && error.retryable) {
+        throw new FinancialServiceError(error.reason, false);
+      }
+      throw error;
+    }
+  }
+
+  private get<T>(
     path: string,
     caller: Caller,
     schema: z.ZodType<T>,
   ): Promise<T> {
+    return this.request(path, caller, schema);
+  }
+
+  private async request<T>(
+    path: string,
+    caller: Caller,
+    schema: z.ZodType<T>,
+    { method = 'GET', body }: { method?: 'GET' | 'POST'; body?: unknown } = {},
+  ): Promise<T> {
     let response: Response;
     try {
       response = await fetch(`${this.baseUrl}${path}`, {
+        method,
         // The financial service reads the identity only from this signed token
-        headers: { 'x-internal-token': caller.internalToken },
+        headers:
+          body === undefined
+            ? { 'x-internal-token': caller.internalToken }
+            : {
+                'x-internal-token': caller.internalToken,
+                'Content-Type': 'application/json',
+              },
+        body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (error) {
