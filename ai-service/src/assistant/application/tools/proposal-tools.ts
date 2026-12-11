@@ -58,7 +58,7 @@ export const createProposalTools = (
     name: 'propose_transaction',
     description:
       'Proposes a deposit, withdrawal or transfer for the current user to approve. ' +
-      'It does NOT execute anything: the transaction only happens if the user approves the proposal in the app. ' +
+      'It does NOT execute anything: the transaction only happens if the user approves the proposal outside the chat. ' +
       'Transfers are only allowed between two accounts of the current user.',
     schema: proposeSchema,
     execute: async (args, { caller, proposals: collected }) => {
