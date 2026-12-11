@@ -4,9 +4,11 @@ import { AccountNotFoundError } from '../domain/account-not-found.error';
 import { FINANCIAL_CLIENT } from '../domain/financial-client.port';
 import type { FinancialClient } from '../domain/financial-client.port';
 import type {
+  CreatedFinancialTransaction,
   FinancialAccount,
   FinancialTransaction,
   FinancialTransactionType,
+  NewFinancialTransaction,
 } from '../domain/financial.types';
 
 export interface TransactionFilter {
@@ -51,5 +53,13 @@ export class FinancialDataService {
         (!filter.to || t.createdAt <= filter.to) &&
         (!filter.type || t.type === filter.type),
     );
+  }
+
+  // Sem retry: criar não é idempotente, e uma nova tentativa poderia movimentar o dinheiro duas vezes
+  createTransaction(
+    caller: Caller,
+    transaction: NewFinancialTransaction,
+  ): Promise<CreatedFinancialTransaction> {
+    return this.client.createTransaction(caller, transaction);
   }
 }

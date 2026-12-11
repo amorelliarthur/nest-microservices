@@ -19,3 +19,9 @@ export const transactionResponseSchema = z.object({
   status: z.enum(['PENDING', 'COMPLETED', 'FAILED']),
   createdAt: z.coerce.date(),
 });
+
+// jobId é detalhe interno da fila do financial: descartado
+export const createdTransactionResponseSchema = z.object({
+  transactionId: z.string(),
+  status: z.literal('PENDING'),
+});

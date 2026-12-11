@@ -74,13 +74,37 @@ const tx = (
 
 const caller = { userId: 'user-1', internalToken: 'internal-token-1' };
 
+const noWait = () => Promise.resolve();
+
 const makeSut = (
   client: FinancialClient,
   categorizer: Categorizer = categorizerWith(),
+  sleep: (ms: number) => Promise<void> = noWait,
 ) =>
   new ToolRegistry(
-    createFinancialTools(new FinancialDataService(client), categorizer),
+    createFinancialTools(new FinancialDataService(client), categorizer, {
+      sleep,
+      random: () => 0,
+    }),
   );
+
+// Falha nas primeiras chamadas de listAccounts e depois devolve a conta
+const flakyClient = (failures: FinancialServiceError[]) => {
+  const fake = new FakeFinancialClient({
+    'user-1': [{ id: 'acc-1', type: 'CHECKING', balance: 10 }],
+  });
+  let calls = 0;
+  const client: FinancialClient = {
+    listAccounts: (c) => {
+      calls++;
+      const failure = failures.shift();
+      return failure ? Promise.reject(failure) : fake.listAccounts(c);
+    },
+    listTransactions: (c, id) => fake.listTransactions(c, id),
+    createTransaction: (c, t) => fake.createTransaction(c, t),
+  };
+  return { client, calls: () => calls };
+};
 
 const withTransactions = (transactions: FinancialTransaction[]) =>
   new FakeFinancialClient(
@@ -398,6 +422,8 @@ describe('financial tools', () => {
       listAccounts: () => Promise.reject(new FinancialServiceError('HTTP 500')),
       listTransactions: () =>
         Promise.reject(new FinancialServiceError('HTTP 500')),
+      createTransaction: () =>
+        Promise.reject(new FinancialServiceError('HTTP 500')),
     };
 
     await expect(run(makeSut(failing), 'list_accounts')).resolves.toEqual({
@@ -414,6 +440,7 @@ describe('financial tools', () => {
     const failing: FinancialClient = {
       listAccounts: () => Promise.reject(failure),
       listTransactions: () => Promise.reject(failure),
+      createTransaction: () => Promise.reject(failure),
     };
 
     await run(makeSut(failing), 'list_accounts');
@@ -423,5 +450,71 @@ describe('financial tools', () => {
       failure.stack,
     );
     error.mockRestore();
+  });
+
+  describe('retry of temporary financial service failures', () => {
+    const temporary = () => new FinancialServiceError('HTTP 503', true);
+
+    it('retries a temporary failure with exponential backoff and returns the data', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      const sleep = jest.fn(noWait);
+      const { client, calls } = flakyClient([temporary(), temporary()]);
+
+      const result = await run(
+        makeSut(client, categorizerWith(), sleep),
+        'list_accounts',
+      );
+
+      expect(result).toEqual({
+        ok: true,
+        output: [{ id: 'acc-1', type: 'CHECKING', balance: 10 }],
+      });
+      expect(calls()).toBe(3);
+      expect(sleep.mock.calls).toEqual([[300], [600]]);
+      expect(warn).toHaveBeenCalledTimes(2);
+      warn.mockRestore();
+    });
+
+    it('gives up after 3 attempts and logs the error once', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+      const { client, calls } = flakyClient([
+        temporary(),
+        temporary(),
+        temporary(),
+        temporary(),
+      ]);
+
+      await expect(run(makeSut(client), 'list_accounts')).resolves.toEqual({
+        ok: false,
+        error: 'Financial service is unavailable. Try again later.',
+      });
+      expect(calls()).toBe(3);
+      expect(error).toHaveBeenCalledTimes(1);
+      warn.mockRestore();
+      error.mockRestore();
+    });
+
+    it('does not retry a permanent failure', async () => {
+      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+      const { client, calls } = flakyClient([
+        new FinancialServiceError('HTTP 401', false),
+      ]);
+
+      const result = await run(makeSut(client), 'list_accounts');
+
+      expect(result.ok).toBe(false);
+      expect(calls()).toBe(1);
+      error.mockRestore();
+    });
+
+    it('does not retry when the account belongs to another user', async () => {
+      const { client, calls } = flakyClient([]);
+
+      await expect(
+        run(makeSut(client), 'get_balance', { accountId: 'acc-9' }),
+      ).resolves.toEqual({ ok: false, error: 'Account not found' });
+      expect(calls()).toBe(1);
+    });
   });
 });

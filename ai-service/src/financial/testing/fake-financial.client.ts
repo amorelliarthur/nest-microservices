@@ -1,14 +1,19 @@
 import type { Caller } from '../../shared/auth/caller';
 import type { FinancialClient } from '../domain/financial-client.port';
 import type {
+  CreatedFinancialTransaction,
   FinancialAccount,
   FinancialTransaction,
+  NewFinancialTransaction,
 } from '../domain/financial.types';
 
 export class FakeFinancialClient implements FinancialClient {
   readonly transactionRequests: string[] = [];
   // Who made each request, in order: lets tests check the token is forwarded
   readonly callers: Caller[] = [];
+  readonly createdTransactions: NewFinancialTransaction[] = [];
+  // Erro devolvido pela próxima criação de transação, se houver
+  createError?: Error;
 
   constructor(
     private readonly accountsByUser: Record<string, FinancialAccount[]>,
@@ -30,5 +35,18 @@ export class FakeFinancialClient implements FinancialClient {
     this.callers.push(caller);
     this.transactionRequests.push(accountId);
     return Promise.resolve(this.transactionsByAccount[accountId] ?? []);
+  }
+
+  createTransaction(
+    caller: Caller,
+    transaction: NewFinancialTransaction,
+  ): Promise<CreatedFinancialTransaction> {
+    this.callers.push(caller);
+    if (this.createError) return Promise.reject(this.createError);
+    this.createdTransactions.push(transaction);
+    return Promise.resolve({
+      transactionId: `tx-${this.createdTransactions.length}`,
+      status: 'PENDING',
+    });
   }
 }

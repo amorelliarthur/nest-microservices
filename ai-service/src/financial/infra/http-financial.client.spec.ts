@@ -188,4 +188,108 @@ describe('HttpFinancialClient', () => {
         ),
     ).toThrow('FINANCIAL_TIMEOUT_MS');
   });
+
+  it.each([429, 500, 502, 503, 504])(
+    'marks HTTP %i as a temporary failure',
+    async (status) => {
+      const { client, fetchMock } = makeSut();
+      fetchMock.mockResolvedValue(jsonResponse({ message: 'boom' }, status));
+
+      await expect(client.listAccounts(caller)).rejects.toMatchObject({
+        retryable: true,
+      });
+    },
+  );
+
+  it.each([400, 401, 403, 404])(
+    'marks HTTP %i as a permanent failure',
+    async (status) => {
+      const { client, fetchMock } = makeSut();
+      fetchMock.mockResolvedValue(jsonResponse({ message: 'no' }, status));
+
+      await expect(client.listAccounts(caller)).rejects.toMatchObject({
+        retryable: false,
+      });
+    },
+  );
+
+  it('marks network failures and timeouts as temporary', async () => {
+    const { client, fetchMock } = makeSut();
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+
+    await expect(client.listAccounts(caller)).rejects.toMatchObject({
+      retryable: true,
+    });
+  });
+
+  it('marks a response with an unexpected shape as permanent', async () => {
+    const { client, fetchMock } = makeSut();
+    fetchMock.mockResolvedValue(jsonResponse([{ id: 'acc-1' }]));
+
+    await expect(client.listAccounts(caller)).rejects.toMatchObject({
+      retryable: false,
+    });
+  });
+
+  describe('createTransaction', () => {
+    const transfer = {
+      accountId: 'acc-1',
+      type: 'TRANSFER' as const,
+      amount: 300,
+      description: 'Reserva mensal',
+      targetAccountId: 'acc-2',
+    };
+
+    it('posts the transaction as JSON forwarding the internal token', async () => {
+      const { client, fetchMock } = makeSut();
+      fetchMock.mockResolvedValue(
+        jsonResponse(
+          { transactionId: 'tx-1', jobId: '7', status: 'PENDING' },
+          201,
+        ),
+      );
+
+      await expect(client.createTransaction(caller, transfer)).resolves.toEqual(
+        { transactionId: 'tx-1', status: 'PENDING' },
+      );
+
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(url).toBe('http://financial.test/transactions');
+      expect(init?.method).toBe('POST');
+      expect(init?.headers).toEqual({
+        'x-internal-token': 'internal-token-1',
+        'Content-Type': 'application/json',
+      });
+      expect(JSON.parse(init?.body as string)).toEqual(transfer);
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+    });
+
+    it('never marks a failure as retryable: the transaction may have been created', async () => {
+      const { client, fetchMock } = makeSut();
+      fetchMock.mockRejectedValue(
+        new DOMException(
+          'The operation was aborted due to timeout',
+          'TimeoutError',
+        ),
+      );
+
+      await expect(
+        client.createTransaction(caller, transfer),
+      ).rejects.toMatchObject({ retryable: false });
+
+      fetchMock.mockResolvedValue(jsonResponse({ message: 'boom' }, 503));
+      await expect(
+        client.createTransaction(caller, transfer),
+      ).rejects.toMatchObject({ retryable: false });
+    });
+
+    it('rejects an unexpected response', async () => {
+      const { client, fetchMock } = makeSut();
+      fetchMock.mockResolvedValue(jsonResponse({ ok: true }, 201));
+
+      await expect(client.createTransaction(caller, transfer)).rejects.toThrow(
+        FinancialServiceError,
+      );
+    });
+  });
 });
