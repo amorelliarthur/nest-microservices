@@ -212,6 +212,7 @@ Responsabilidades:
 
 - Classificar a descrição de uma transação em uma categoria fixa (structured output)
 - Responder perguntas em linguagem natural sobre as finanças do próprio usuário (tool calling)
+- Lembrar as trocas anteriores de uma conversa (memória de conversa no PostgreSQL)
 - Isolar o provedor de LLM atrás da porta `LlmProvider`, permitindo trocar de modelo ou provedor sem alterar regras de negócio
 
 ### Como funciona o tool calling
@@ -288,12 +289,30 @@ Para medir a qualidade da busca com as perguntas de `ai-service/evaluation/knowl
 cd ai-service && npm run knowledge:probe
 ```
 
+### Memória de conversa
+
+Cada resposta de `POST /ai/assistant/ask` traz um `conversationId`. Enviá-lo junto com a próxima pergunta continua a mesma conversa:
+
+```json
+POST /ai/assistant/ask
+{
+  "question": "E o saldo dela?",
+  "conversationId": "1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b"
+}
+```
+
+- **O que é guardado:** só a pergunta e a resposta final de cada troca, nas tabelas `conversations` e `conversation_turns` do banco `ai`. Resultados de tools não são guardados: saldos e extratos antigos não voltam ao modelo como se fossem atuais, e o prompt manda consultar as tools de novo para valores atuais
+- **Contexto limitado:** o modelo recebe as 10 trocas mais recentes antes da pergunta nova, para o custo em tokens não crescer sem limite
+- **Dono da conversa:** a conversa pertence ao usuário que a começou. Um `conversationId` de outro usuário, ou inexistente, responde `404` antes de qualquer chamada ao modelo, sem revelar se a conversa existe. Um `conversationId` que não é um UUID responde `400`
+- **Só respostas concluídas:** a troca é gravada depois que a resposta fica pronta; uma pergunta que falha não entra na memória
+
 ### Citações
 
 O assistente cita os trechos da base que usou. No texto, cada citação aparece como um número entre colchetes (`[1]`, `[2]`), e o campo `sources` da resposta lista o documento e a seção de cada número:
 
 ```json
 {
+  "conversationId": "1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b",
   "answer": "Não, transferências para a mesma conta são recusadas [1].",
   "sources": [
     {
@@ -313,7 +332,8 @@ O assistente cita os trechos da base que usou. No texto, cada citação aparece 
 ### Limitações conhecidas
 
 - Períodos são calculados em UTC
-- O assistente não tem memória entre perguntas: cada chamada é independente
+- A memória da conversa envia ao modelo só as 10 trocas mais recentes; as anteriores continuam gravadas, mas o modelo não as vê
+- As conversas ficam guardadas sem prazo de expiração, e hoje não há rota para apagá-las
 - A primeira classificação de uma descrição fica guardada para sempre: se ela estiver errada, hoje não há como corrigi-la pela API
 - As categorias não dizem se um gasto é necessidade ou desejo; o assistente apresenta essa divisão como estimativa
 - Na categorização, só os primeiros 200 caracteres de cada descrição contam: descrições iguais até esse ponto recebem a mesma categoria
@@ -658,7 +678,8 @@ npm run migration:run
 ```
 
 No ai-service, as migrations também criam a extensão `vector` e as tabelas
-`knowledge_chunks` e `transaction_categories` no banco `ai`:
+`knowledge_chunks`, `transaction_categories`, `conversations` e
+`conversation_turns` no banco `ai`:
 
 ```bash
 cd ai-service
@@ -870,6 +891,7 @@ Resposta (resumida):
 
 ```json
 {
+  "conversationId": "1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b",
   "answer": "Neste mês você gastou R$ 632,35 ... Transferências feitas para outras contas: R$ 500,00 (Reserva mensal) ...",
   "sources": [],
   "toolsUsed": ["list_accounts", "list_transactions", "list_transactions"]
@@ -1016,7 +1038,7 @@ O projeto possui testes unitários com Jest cobrindo a lógica de negócio dos s
 | `user`       | Criação (novo, CPF/email duplicado, reativação de deletado), validação de CPF (dígitos verificadores, máscara, valores que não são texto), busca por ID com cache (HIT/MISS), autenticação, atualização e remoção (soft delete), token interno nas rotas protegidas (x-user-* ignorados), login só com o token de serviço do auth, falha ao publicar evento no RabbitMQ registrada como erro                                                                                                                                                                                   |
 | `financial`  | Transações (depósito, saque, transferência, saldo insuficiente, gravação como PENDING, FAILED com motivo, job repetido sem movimentar de novo, consulta de status com verificação de dono, rotina que encerra as PENDING antigas como FAILED, com teste de integração no PostgreSQL num fuso à frente de UTC, inclusive com a sessão do PostgreSQL em outro fuso), datas (`createdAt`, `updatedAt`) lidas como o instante gravado com o processo fora de UTC, migration para `timestamptz` recusada numa sessão fora de UTC, contas (criação, conflito de tipo duplicado, busca, desativação), verificação do token interno (chave, algoritmo, emissor, audiência, validade), níveis de log do worker e dos eventos do RabbitMQ (falha de job com nova tentativa como aviso e definitiva como erro, falha de publicação como erro, conta já existente como aviso), e2e subindo a aplicação inteira (métricas, rota protegida recusada sem token interno e liberada com ele)                                                                                                                                                                                                   |
 | `gateway`    | Rate limiting (incremento, TTL, bloqueio em 429, IP da conexão sem confiar no `x-forwarded-for`), rotas públicas vs protegidas, autenticação (token válido/inválido/ausente, serviço indisponível), descarte de headers internos forjados e repasse só do token interno, bloqueio de `/user/authenticate` (inclusive variações de caixa, barras e encoding)                                                                                                                                                                                  |
-| `ai-service` | Structured output (retry e erro), mapeamento Gemini, classificação de erros do provedor, retry com backoff, fallback de modelo, verificação de dono, tools financeiras (totais em centavos, gastos vs transferências, gastos por categoria, filtros, truncamento), classificação em lote com categorias guardadas no PostgreSQL, loop do agente (limite de iterações), e2e com guard, validação e erros 401/400/502/503, token interno no guard e repasse ao financial |
+| `ai-service` | Structured output (retry e erro), mapeamento Gemini, classificação de erros do provedor, retry com backoff, fallback de modelo, verificação de dono, tools financeiras (totais em centavos, gastos vs transferências, gastos por categoria, filtros, truncamento), classificação em lote com categorias guardadas no PostgreSQL, loop do agente (limite de iterações), memória de conversa (histórico limitado, conversa de outro usuário recusada, gravação no PostgreSQL), e2e com guard, validação e erros 401/400/404/502/503, token interno no guard e repasse ao financial |
 
 No ai-service, os testes foram escritos antes da implementação (test-first), e os testes e2e sobem a aplicação inteira trocando o LLM e o financial-service por fakes. Por isso o CI não precisa de chave de API nem gasta cota do provedor. Tempo e aleatoriedade (relógio, espera do retry e jitter) são injetados, então os testes de retry rodam sem esperas reais.
 
