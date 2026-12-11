@@ -16,8 +16,12 @@ import type { Clock } from '../shared/clock';
 import { AskAssistantUseCase } from './application/ask-assistant.use-case';
 import { createFinancialTools } from './application/tools/financial-tools';
 import { createKnowledgeTools } from './application/tools/knowledge-tools';
+import { createProposalTools } from './application/tools/proposal-tools';
 import { ToolRegistry } from './application/tools/tool-registry';
 import { CONVERSATION_REPOSITORY } from './domain/conversation-repository.port';
+import { TRANSACTION_PROPOSAL_REPOSITORY } from './domain/transaction-proposal-repository.port';
+import type { TransactionProposalRepository } from './domain/transaction-proposal-repository.port';
+import { PgTransactionProposalRepository } from './infra/pg-transaction-proposal.repository';
 import { PgConversationRepository } from './infra/pg-conversation.repository';
 import { AgentLoopLimitExceptionFilter } from './presentation/agent-loop-limit-exception.filter';
 import { AssistantController } from './presentation/assistant.controller';
@@ -41,19 +45,21 @@ const systemClock: Clock = () => new Date();
         FinancialDataService,
         KnowledgeSearchService,
         TransactionCategorizer,
+        TRANSACTION_PROPOSAL_REPOSITORY,
       ],
       useFactory: (
         financialData: FinancialDataService,
         knowledgeSearch: KnowledgeSearchService,
         categorizer: TransactionCategorizer,
-      ) =>
-        new ToolRegistry([
-          ...createFinancialTools(financialData, categorizer, {
-            sleep,
-            random: Math.random,
-          }),
+        proposals: TransactionProposalRepository,
+      ) => {
+        const retry = { sleep, random: Math.random };
+        return new ToolRegistry([
+          ...createFinancialTools(financialData, categorizer, retry),
           ...createKnowledgeTools(knowledgeSearch),
-        ]),
+          ...createProposalTools(financialData, proposals, retry),
+        ]);
+      },
     },
     { provide: CLOCK, useValue: systemClock },
     { provide: APP_FILTER, useClass: AgentLoopLimitExceptionFilter },
@@ -62,6 +68,11 @@ const systemClock: Clock = () => new Date();
       provide: CONVERSATION_REPOSITORY,
       inject: [PG_POOL],
       useFactory: (pool: Pool) => new PgConversationRepository(pool),
+    },
+    {
+      provide: TRANSACTION_PROPOSAL_REPOSITORY,
+      inject: [PG_POOL],
+      useFactory: (pool: Pool) => new PgTransactionProposalRepository(pool),
     },
     AskAssistantUseCase,
   ],

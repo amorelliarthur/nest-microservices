@@ -13,6 +13,27 @@ import {
 import { defineTool } from './tools/tool';
 import { ToolRegistry } from './tools/tool-registry';
 
+// Tool que registra uma proposta, como a propose_transaction faz
+const proposeTool = defineTool({
+  name: 'propose',
+  description: 'Proposes a transaction',
+  schema: z.object({}),
+  execute: (_args, context) => {
+    context.proposals?.push({
+      id: 'prop-1',
+      accountId: 'acc-1',
+      type: 'TRANSFER',
+      amountCents: 30050,
+      description: 'Reserva',
+      targetAccountId: 'acc-2',
+      status: 'PENDING',
+      transactionId: null,
+      expiresAt: new Date('2026-10-20T12:10:00Z'),
+    });
+    return Promise.resolve({ proposalId: 'prop-1' });
+  },
+});
+
 // Tool simples: o teste do loop não deve depender das regras financeiras
 const getValueTool = defineTool({
   name: 'get_value',
@@ -59,7 +80,7 @@ const makeSut = (
   const llm = new FakeLlmProvider(replies);
   const useCase = new AskAssistantUseCase(
     llm,
-    new ToolRegistry([getValueTool, findDocTool]),
+    new ToolRegistry([getValueTool, findDocTool, proposeTool]),
     () => new Date('2026-10-20T12:00:00Z'),
     conversations,
   );
@@ -74,6 +95,7 @@ describe('AskAssistantUseCase', () => {
       conversationId: expect.any(String),
       answer: 'Olá! Como posso ajudar?',
       sources: [],
+      proposals: [],
       toolsUsed: [],
     });
 
@@ -81,6 +103,7 @@ describe('AskAssistantUseCase', () => {
     expect(request.tools?.map((t) => t.name)).toEqual([
       'get_value',
       'find_doc',
+      'propose',
     ]);
     expect(request.system).toContain('2026-10-20');
     expect(request.system).toContain('search_knowledge');
@@ -109,6 +132,7 @@ describe('AskAssistantUseCase', () => {
       conversationId: expect.any(String),
       answer: 'O valor é a-user-1.',
       sources: [],
+      proposals: [],
       toolsUsed: ['get_value'],
     });
 
@@ -180,6 +204,7 @@ describe('AskAssistantUseCase', () => {
       conversationId: expect.any(String),
       answer: 'Texto [1].',
       sources: [{ id: 1, document: 'Documento', section: 'Seção' }],
+      proposals: [],
       toolsUsed: ['find_doc'],
     });
   });
@@ -284,6 +309,40 @@ describe('AskAssistantUseCase', () => {
 
       await expect(useCase.execute('Oi', caller, id)).rejects.toThrow('boom');
       expect(conversations.turnsOf(id)).toEqual([]);
+    });
+  });
+
+  describe('transaction proposals', () => {
+    it('returns the proposals created while answering, for the user to approve', async () => {
+      const { useCase } = makeSut([
+        { toolCalls: [toolCall('propose', {})] },
+        'Preparei a transferência. Aprove para executar.',
+      ]);
+
+      const result = await useCase.execute('Transfira R$ 300,50', caller);
+
+      expect(result.proposals).toEqual([
+        {
+          id: 'prop-1',
+          type: 'TRANSFER',
+          amount: 300.5,
+          accountId: 'acc-1',
+          targetAccountId: 'acc-2',
+          description: 'Reserva',
+          expiresAt: '2026-10-20T12:10:00.000Z',
+        },
+      ]);
+    });
+
+    it('tells the model that it only proposes transactions and never executes them', async () => {
+      const { llm, useCase } = makeSut(['Ok']);
+
+      await useCase.execute('Oi', caller);
+
+      const { system } = llm.requests[0];
+      expect(system).toContain('propose_transaction');
+      expect(system).toContain('never say that a transaction was done');
+      expect(system).not.toContain('You can only read data');
     });
   });
 });

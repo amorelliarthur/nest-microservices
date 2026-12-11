@@ -32,7 +32,7 @@ const isTemporaryFinancialError = (
 
 // Repete a etapa em falhas temporárias do financial (só leitura, então repetir é seguro)
 // e traduz erros do domínio financeiro em mensagens seguras para o modelo
-const safely = async <T>(
+export const safely = async <T>(
   operation: () => Promise<T>,
   retry: ToolRetry,
 ): Promise<T> => {

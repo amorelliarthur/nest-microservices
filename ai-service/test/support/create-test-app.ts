@@ -4,6 +4,8 @@ import type { App } from 'supertest/types';
 import { AppModule } from '../../src/app.module';
 import { CONVERSATION_REPOSITORY } from '../../src/assistant/domain/conversation-repository.port';
 import { FakeConversationRepository } from '../../src/assistant/testing/fake-conversation.repository';
+import { TRANSACTION_PROPOSAL_REPOSITORY } from '../../src/assistant/domain/transaction-proposal-repository.port';
+import { FakeTransactionProposalRepository } from '../../src/assistant/testing/fake-transaction-proposal.repository';
 import { FINANCIAL_CLIENT } from '../../src/financial/domain/financial-client.port';
 import type { FinancialClient } from '../../src/financial/domain/financial-client.port';
 import { FakeFinancialClient } from '../../src/financial/testing/fake-financial.client';
@@ -27,6 +29,7 @@ export interface TestAppOptions {
   knowledge?: FakeKnowledgeRepository;
   transactionCategories?: FakeTransactionCategoryRepository;
   conversations?: FakeConversationRepository;
+  proposals?: FakeTransactionProposalRepository;
 }
 
 // Único lugar que monta a app de teste: TODA dependência externa é trocada por fake aqui
@@ -37,6 +40,7 @@ export const createTestApp = async ({
   knowledge = new FakeKnowledgeRepository(),
   transactionCategories = new FakeTransactionCategoryRepository(),
   conversations = new FakeConversationRepository(),
+  proposals = new FakeTransactionProposalRepository(),
 }: TestAppOptions = {}) => {
   const llm = new FakeLlmProvider(llmReplies);
   // Keys generated per app: tests issue tokens like the auth service would
@@ -57,6 +61,8 @@ export const createTestApp = async ({
     .useValue(transactionCategories)
     .overrideProvider(CONVERSATION_REPOSITORY)
     .useValue(conversations)
+    .overrideProvider(TRANSACTION_PROPOSAL_REPOSITORY)
+    .useValue(proposals)
     // Without this override the CI (no .env) would have no public key
     .overrideProvider(InternalTokenVerifier)
     .useValue(new InternalTokenVerifier(tokens.publicKey))

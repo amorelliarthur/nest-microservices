@@ -1,5 +1,6 @@
 import type { z } from 'zod';
 import type { Caller } from '../../../shared/auth/caller';
+import type { TransactionProposal } from '../../domain/transaction-proposal';
 import type { SourceCollector } from '../citations';
 
 export interface ToolContext {
@@ -7,6 +8,8 @@ export interface ToolContext {
   caller: Caller;
   // Fontes que podem ser citadas na resposta desta pergunta
   sources?: SourceCollector;
+  // Propostas criadas nesta pergunta, devolvidas ao cliente para aprovação
+  proposals?: TransactionProposal[];
 }
 
 export interface Tool {

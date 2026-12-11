@@ -3,6 +3,7 @@ import request from 'supertest';
 import type { App } from 'supertest/types';
 import { MAX_ITERATIONS } from '../src/assistant/application/ask-assistant.use-case';
 import { FakeConversationRepository } from '../src/assistant/testing/fake-conversation.repository';
+import { FakeTransactionProposalRepository } from '../src/assistant/testing/fake-transaction-proposal.repository';
 import { FakeFinancialClient } from '../src/financial/testing/fake-financial.client';
 import { FakeKnowledgeRepository } from '../src/knowledge/testing/fake-knowledge.repository';
 import { LlmProviderError } from '../src/llm/domain/llm-provider.error';
@@ -48,6 +49,7 @@ describe('POST /assistant/ask (e2e)', () => {
       conversationId: expect.any(String) as unknown,
       answer: 'Você tem uma conta corrente com saldo de R$ 1.500,50.',
       sources: [],
+      proposals: [],
       toolsUsed: ['list_accounts'],
     });
 
@@ -304,6 +306,7 @@ describe('POST /assistant/ask (e2e)', () => {
           section: 'Transferência para a mesma conta',
         },
       ],
+      proposals: [],
       toolsUsed: ['search_knowledge'],
     });
 
@@ -381,6 +384,62 @@ describe('POST /assistant/ask (e2e)', () => {
         .expect(400);
 
       expect(llm.requests).toHaveLength(0);
+    });
+  });
+
+  describe('transaction proposals', () => {
+    it('returns a proposal for the user to approve, without executing it', async () => {
+      const accounts = new FakeFinancialClient({
+        'user-1': [
+          { id: 'acc-1', type: 'CHECKING', balance: 1000 },
+          { id: 'acc-2', type: 'SAVINGS', balance: 0 },
+        ],
+      });
+      const proposals = new FakeTransactionProposalRepository();
+      ({ app, authHeaders } = await createTestApp({
+        llmReplies: [
+          {
+            toolCalls: [
+              {
+                id: 'call-1',
+                name: 'propose_transaction',
+                arguments: {
+                  accountId: 'acc-1',
+                  type: 'TRANSFER',
+                  amount: 300,
+                  targetAccountId: 'acc-2',
+                },
+              },
+            ],
+          },
+          'Preparei a transferência de R$ 300,00. Aprove para executar.',
+        ],
+        financial: accounts,
+        proposals,
+      }));
+
+      const response = await request(app.getHttpServer())
+        .post('/assistant/ask')
+        .set(authHeaders('user-1'))
+        .send({ question: 'Transfira R$ 300 para a poupança' })
+        .expect(200);
+
+      const [stored] = proposals.all();
+      expect(response.body as unknown).toMatchObject({
+        proposals: [
+          {
+            id: stored.id,
+            type: 'TRANSFER',
+            amount: 300,
+            accountId: 'acc-1',
+            targetAccountId: 'acc-2',
+            description: null,
+          },
+        ],
+        toolsUsed: ['propose_transaction'],
+      });
+      expect(stored.status).toBe('PENDING');
+      expect(accounts.createdTransactions).toEqual([]);
     });
   });
 });
