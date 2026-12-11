@@ -213,6 +213,7 @@ Responsabilidades:
 - Classificar a descrição de uma transação em uma categoria fixa (structured output)
 - Responder perguntas em linguagem natural sobre as finanças do próprio usuário (tool calling)
 - Lembrar as trocas anteriores de uma conversa (memória de conversa no PostgreSQL)
+- Propor depósitos, saques e transferências que só são executados com a aprovação do usuário (human-in-the-loop)
 - Isolar o provedor de LLM atrás da porta `LlmProvider`, permitindo trocar de modelo ou provedor sem alterar regras de negócio
 
 ### Como funciona o tool calling
@@ -225,14 +226,15 @@ pergunta → modelo ──(pede tools?)──não──▶ resposta final
               └── resultados ◀── executa as tools com o userId da requisição
 ```
 
-Tools disponíveis (somente leitura):
+Tools disponíveis (nenhuma movimenta dinheiro):
 
-| Tool                | Descrição                                                                   |
-| ------------------- | --------------------------------------------------------------------------- |
+| Tool                  | Descrição                                                                   |
+| --------------------- | --------------------------------------------------------------------------- |
 | `list_accounts`     | Lista as contas do usuário com tipo e saldo                                 |
 | `get_balance`       | Saldo de uma conta do usuário                                               |
 | `list_transactions` | Extrato de transações concluídas, filtrado por período e tipo, com totais calculados em código e gastos por categoria |
 | `search_knowledge`  | Busca trechos da base de conhecimento sobre o produto e educação financeira |
+| `propose_transaction` | Grava uma proposta de depósito, saque ou transferência entre as contas do próprio usuário, sem executá-la |
 
 ### Decisões de segurança e confiabilidade
 
@@ -242,6 +244,7 @@ Tools disponíveis (somente leitura):
 - **Contas no código, não no modelo:** totais são somados em centavos e enviados prontos, separando gastos de transferências
 - **Categorias estáveis:** cada gasto recebe uma categoria da classificação automática, e os totais por categoria são somados em código e incluem todos os gastos do período. A categoria de cada descrição fica guardada no banco `ai` (tabela `transaction_categories`), separada por usuário, então a mesma descrição recebe sempre a mesma categoria para aquele usuário, sem chamar o modelo de novo. A classificação de um usuário nunca afeta a de outro. Só descrições novas vão ao modelo, numa chamada para cada lote de até 50, e cada lote é gravado assim que dá certo. Se a classificação falhar, o extrato continua disponível, sem a divisão por categoria
 - **Prompt injection:** a saída da classificação é restrita a um enum, e resultados de tools são tratados como dados, nunca como instruções
+- **O modelo não movimenta dinheiro:** ele só propõe transações; a execução depende de uma requisição do próprio usuário. Veja [Transações com aprovação do usuário](#transações-com-aprovação-do-usuário-human-in-the-loop)
 - **Limites de custo:** tamanho máximo das perguntas, no máximo 50 transações por resposta, limite de 5 iterações no loop do agente e, na categorização, no máximo 100 descrições novas por chamada da tool, cada uma cortada em 200 caracteres. Acima disso, a resposta vem sem a divisão por categoria, e as próximas perguntas continuam a classificação de onde ela parou
 - **Erros do modelo:** respostas inválidas ou loops não concluídos retornam `502`, sem expor detalhes internos ao cliente
 
@@ -266,7 +269,7 @@ FallbackLlmProvider
 Cada chamada de tool é uma etapa do loop do agente. Quando o financial-service falha de forma temporária, a etapa é repetida antes de o erro chegar ao modelo:
 
 - **Falhas temporárias:** rede, timeout, `429` e `5xx`. Falhas permanentes (`400`, `401`, `403`, `404` ou uma resposta fora do formato esperado) e conta de outro usuário não são repetidas
-- **Tentativas:** até 3 por etapa, com backoff exponencial (300ms e 600ms) e jitter. As tools financeiras só leem dados, então repetir é seguro
+- **Tentativas:** até 3 por etapa, com backoff exponencial (300ms e 600ms) e jitter. As etapas repetidas só leem dados do financial, então repetir é seguro. A criação da transação, na aprovação de uma proposta, nunca é repetida
 - **Logs:** cada nova tentativa é registrada como `WARN`; só a falha definitiva vira `ERROR`, e o modelo recebe a mensagem genérica "Financial service is unavailable"
 
 ### Ingestão da base de conhecimento
@@ -314,6 +317,60 @@ POST /ai/assistant/ask
 - **Dono da conversa:** a conversa pertence ao usuário que a começou. Um `conversationId` de outro usuário, ou inexistente, responde `404` antes de qualquer chamada ao modelo, sem revelar se a conversa existe. Um `conversationId` que não é um UUID responde `400`
 - **Só respostas concluídas:** a troca é gravada depois que a resposta fica pronta; uma pergunta que falha não entra na memória
 
+### Transações com aprovação do usuário (human-in-the-loop)
+
+O assistente pode preparar depósitos, saques e transferências, mas nunca os executa. Quem executa é o usuário, aprovando a proposta:
+
+```
+"Transfira R$ 300 para a poupança"
+   → propose_transaction confere as contas e grava a proposta (PENDING, 10 minutos)
+   → a resposta traz a proposta em "proposals"
+   → o usuário aprova: POST /ai/assistant/proposals/:id/confirm
+   → o ai-service cria a transação no financial com o token do usuário
+```
+
+Resposta (resumida) do `POST /ai/assistant/ask`:
+
+```json
+{
+  "conversationId": "1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b",
+  "answer": "Preparei a transferência de R$ 300,00 da conta corrente para a poupança. Ela só será feita depois da sua aprovação.",
+  "sources": [],
+  "proposals": [
+    {
+      "id": "9c5b94b1-35ad-49bb-b118-8e8fc24abf80",
+      "type": "TRANSFER",
+      "amount": 300,
+      "accountId": "<id-da-conta-corrente>",
+      "targetAccountId": "<id-da-poupanca>",
+      "description": null,
+      "expiresAt": "2026-12-11T15:10:00.000Z"
+    }
+  ],
+  "toolsUsed": ["list_accounts", "propose_transaction"]
+}
+```
+
+- **Só o usuário aprova:** a aprovação é uma requisição autenticada do próprio usuário. Um "sim" no chat não executa nada, e o prompt proíbe o modelo de dizer que a transação foi feita
+- **Destino só do usuário:** as duas contas de uma transferência precisam ser do próprio usuário, e são conferidas de novo na aprovação. Assim, nem um prompt injection consegue preparar um envio para terceiros. Contas de outras pessoas respondem "não encontrada", como nas outras tools
+- **Executa o que foi gravado:** a aprovação não tem corpo. Conta, tipo, valor (guardado em centavos) e descrição vêm da proposta na tabela `transaction_proposals` do banco `ai`
+- **Uso único e prazo:** a proposta vale 10 minutos, medidos com o relógio do PostgreSQL. Ela passa de `PENDING` para `EXECUTING` num único `UPDATE` condicional, então de duas aprovações simultâneas só uma executa. Depois disso, a proposta termina como `EXECUTED` (com o `transactionId` do financial) ou `FAILED`
+- **Sem retry na criação:** depois de um timeout ou `5xx`, a transação pode ter sido criada. Por isso a criação nunca é repetida: a proposta vira `FAILED`, a falha é registrada como `ERROR` e o cliente recebe `502` com a orientação de conferir o extrato antes de pedir de novo
+- **Recusa:** `POST /ai/assistant/proposals/:id/reject` descarta uma proposta pendente
+
+Respostas das rotas de aprovação:
+
+| Situação                                                  | Status |
+| --------------------------------------------------------- | ------ |
+| Aprovada: `{ proposalId, status: "EXECUTED", transactionId }` | `200`  |
+| Recusada: `{ proposalId, status: "REJECTED" }`              | `200`  |
+| Proposta inexistente ou de outro usuário                  | `404`  |
+| Proposta já usada, recusada, expirada ou com conta indisponível | `409`  |
+| Falha ao criar a transação no financial                   | `502`  |
+| Financial indisponível ao conferir as contas (a proposta continua pendente) | `503`  |
+
+A transação aprovada nasce `PENDING` no financial e é processada pela fila, como qualquer outra: o resultado (inclusive "Saldo insuficiente") aparece em `GET /financial/transactions/:id`.
+
 ### Citações
 
 O assistente cita os trechos da base que usou. No texto, cada citação aparece como um número entre colchetes (`[1]`, `[2]`), e o campo `sources` da resposta lista o documento e a seção de cada número:
@@ -342,6 +399,9 @@ O assistente cita os trechos da base que usou. No texto, cada citação aparece 
 - Períodos são calculados em UTC
 - A memória da conversa envia ao modelo só as 10 trocas mais recentes; as anteriores continuam gravadas, mas o modelo não as vê
 - As conversas ficam guardadas sem prazo de expiração, e hoje não há rota para apagá-las
+- Uma proposta `FAILED` pode ter virado transação no financial (falha depois do envio). O ai-service não confere isso sozinho: o usuário precisa olhar o extrato
+- Uma proposta presa em `EXECUTING` (o processo caiu entre a aprovação e a resposta do financial) não volta a `PENDING` nem é encerrada automaticamente
+- Propostas pendentes expiradas continuam na tabela com status `PENDING`; elas apenas não podem mais ser aprovadas
 - A primeira classificação de uma descrição fica guardada para sempre: se ela estiver errada, hoje não há como corrigi-la pela API
 - As categorias não dizem se um gasto é necessidade ou desejo; o assistente apresenta essa divisão como estimativa
 - Na categorização, só os primeiros 200 caracteres de cada descrição contam: descrições iguais até esse ponto recebem a mesma categoria
@@ -686,8 +746,8 @@ npm run migration:run
 ```
 
 No ai-service, as migrations também criam a extensão `vector` e as tabelas
-`knowledge_chunks`, `transaction_categories`, `conversations` e
-`conversation_turns` no banco `ai`:
+`knowledge_chunks`, `transaction_categories`, `conversations`,
+`conversation_turns` e `transaction_proposals` no banco `ai`:
 
 ```bash
 cd ai-service
@@ -764,6 +824,8 @@ Todos os endpoints devem ser acessados via API Gateway.
 | ------ | --------------------------- | -------------------------------------------------------- | ---- |
 | POST   | `/ai/transactions/classify` | Classifica a descrição de uma transação em uma categoria | ✅   |
 | POST   | `/ai/assistant/ask`         | Responde perguntas sobre as finanças do próprio usuário  | ✅   |
+| POST   | `/ai/assistant/proposals/:id/confirm` | Executa uma transação proposta pelo assistente | ✅   |
+| POST   | `/ai/assistant/proposals/:id/reject`  | Recusa uma transação proposta pelo assistente  | ✅   |
 
 Header utilizado nas rotas protegidas:
 
@@ -1046,7 +1108,7 @@ O projeto possui testes unitários com Jest cobrindo a lógica de negócio dos s
 | `user`       | Criação (novo, CPF/email duplicado, reativação de deletado), validação de CPF (dígitos verificadores, máscara, valores que não são texto), busca por ID com cache (HIT/MISS), autenticação, atualização e remoção (soft delete), token interno nas rotas protegidas (x-user-* ignorados), login só com o token de serviço do auth, falha ao publicar evento no RabbitMQ registrada como erro                                                                                                                                                                                   |
 | `financial`  | Transações (depósito, saque, transferência, saldo insuficiente, gravação como PENDING, FAILED com motivo, job repetido sem movimentar de novo, consulta de status com verificação de dono, rotina que encerra as PENDING antigas como FAILED, com teste de integração no PostgreSQL num fuso à frente de UTC, inclusive com a sessão do PostgreSQL em outro fuso), datas (`createdAt`, `updatedAt`) lidas como o instante gravado com o processo fora de UTC, migration para `timestamptz` recusada numa sessão fora de UTC, contas (criação, conflito de tipo duplicado, busca, desativação), verificação do token interno (chave, algoritmo, emissor, audiência, validade), níveis de log do worker e dos eventos do RabbitMQ (falha de job com nova tentativa como aviso e definitiva como erro, falha de publicação como erro, conta já existente como aviso), e2e subindo a aplicação inteira (métricas, rota protegida recusada sem token interno e liberada com ele)                                                                                                                                                                                                   |
 | `gateway`    | Rate limiting (incremento, TTL, bloqueio em 429, IP da conexão sem confiar no `x-forwarded-for`), rotas públicas vs protegidas, autenticação (token válido/inválido/ausente, serviço indisponível), descarte de headers internos forjados e repasse só do token interno, bloqueio de `/user/authenticate` (inclusive variações de caixa, barras e encoding)                                                                                                                                                                                  |
-| `ai-service` | Structured output (retry e erro), mapeamento Gemini, classificação de erros do provedor, retry com backoff, retry das etapas do agente em falhas temporárias do financial, fallback de modelo, verificação de dono, tools financeiras (totais em centavos, gastos vs transferências, gastos por categoria, filtros, truncamento), classificação em lote com categorias guardadas no PostgreSQL, loop do agente (limite de iterações), memória de conversa (histórico limitado, conversa de outro usuário recusada, gravação no PostgreSQL), e2e com guard, validação e erros 401/400/404/502/503, token interno no guard e repasse ao financial |
+| `ai-service` | Structured output (retry e erro), mapeamento Gemini, classificação de erros do provedor, retry com backoff, retry das etapas do agente em falhas temporárias do financial, fallback de modelo, verificação de dono, tools financeiras (totais em centavos, gastos vs transferências, gastos por categoria, filtros, truncamento), classificação em lote com categorias guardadas no PostgreSQL, loop do agente (limite de iterações), memória de conversa (histórico limitado, conversa de outro usuário recusada, gravação no PostgreSQL), propostas de transação (só contas do próprio usuário, aprovação de uso único com prazo, duas aprovações simultâneas no PostgreSQL, sem retry na criação), e2e com guard, validação e erros 401/400/404/409/502/503, token interno no guard e repasse ao financial |
 
 No ai-service, os testes foram escritos antes da implementação (test-first), e os testes e2e sobem a aplicação inteira trocando o LLM e o financial-service por fakes. Por isso o CI não precisa de chave de API nem gasta cota do provedor. Tempo e aleatoriedade (relógio, espera do retry e jitter) são injetados, então os testes de retry rodam sem esperas reais.
 

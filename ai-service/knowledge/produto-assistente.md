@@ -10,7 +10,11 @@ O assistente responde perguntas em linguagem natural sobre as finanças do usuá
 
 ## O que o assistente não faz
 
-O assistente apenas consulta dados. Ele não faz depósitos, saques nem transferências, e não consegue acessar contas de outras pessoas.
+O assistente nunca executa depósitos, saques ou transferências sozinho, e não consegue acessar contas de outras pessoas. Responder "sim" no chat também não executa nada: só a aprovação da proposta, feita pelo usuário fora do chat, executa uma transação.
+
+## Transações propostas pelo assistente
+
+Quando o usuário pede um depósito, um saque ou uma transferência, o assistente prepara uma proposta com a conta, o tipo, o valor e a descrição. A proposta só é executada se o próprio usuário aprová-la, fora do chat, em até 10 minutos; depois desse prazo, é preciso pedir uma nova. Cada proposta pode ser aprovada uma única vez, e também pode ser recusada. Transferências propostas pelo assistente só podem ir para outra conta do próprio usuário. Depois de aprovada, a transação segue o processamento normal e pode falhar, por exemplo por saldo insuficiente. Se a aprovação falhar por um erro de comunicação, a transação pode ter sido criada mesmo assim: confira o extrato antes de pedir de novo.
 
 ## Como o assistente calcula os gastos
 
