@@ -188,4 +188,46 @@ describe('HttpFinancialClient', () => {
         ),
     ).toThrow('FINANCIAL_TIMEOUT_MS');
   });
+
+  it.each([429, 500, 502, 503, 504])(
+    'marks HTTP %i as a temporary failure',
+    async (status) => {
+      const { client, fetchMock } = makeSut();
+      fetchMock.mockResolvedValue(jsonResponse({ message: 'boom' }, status));
+
+      await expect(client.listAccounts(caller)).rejects.toMatchObject({
+        retryable: true,
+      });
+    },
+  );
+
+  it.each([400, 401, 403, 404])(
+    'marks HTTP %i as a permanent failure',
+    async (status) => {
+      const { client, fetchMock } = makeSut();
+      fetchMock.mockResolvedValue(jsonResponse({ message: 'no' }, status));
+
+      await expect(client.listAccounts(caller)).rejects.toMatchObject({
+        retryable: false,
+      });
+    },
+  );
+
+  it('marks network failures and timeouts as temporary', async () => {
+    const { client, fetchMock } = makeSut();
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+
+    await expect(client.listAccounts(caller)).rejects.toMatchObject({
+      retryable: true,
+    });
+  });
+
+  it('marks a response with an unexpected shape as permanent', async () => {
+    const { client, fetchMock } = makeSut();
+    fetchMock.mockResolvedValue(jsonResponse([{ id: 'acc-1' }]));
+
+    await expect(client.listAccounts(caller)).rejects.toMatchObject({
+      retryable: false,
+    });
+  });
 });

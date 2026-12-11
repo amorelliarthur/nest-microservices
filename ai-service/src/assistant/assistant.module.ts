@@ -9,6 +9,7 @@ import { LlmModule } from '../llm/llm.module';
 import { DatabaseModule } from '../shared/database/database.module';
 import { PG_POOL } from '../shared/database/pg-pool.provider';
 import { CLOCK } from '../shared/clock';
+import { sleep } from '../shared/sleep';
 import { TransactionCategorizer } from '../transactions/application/transaction-categorizer';
 import { TransactionsModule } from '../transactions/transactions.module';
 import type { Clock } from '../shared/clock';
@@ -47,7 +48,10 @@ const systemClock: Clock = () => new Date();
         categorizer: TransactionCategorizer,
       ) =>
         new ToolRegistry([
-          ...createFinancialTools(financialData, categorizer),
+          ...createFinancialTools(financialData, categorizer, {
+            sleep,
+            random: Math.random,
+          }),
           ...createKnowledgeTools(knowledgeSearch),
         ]),
     },

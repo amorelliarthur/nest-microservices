@@ -17,6 +17,9 @@ import {
 const DEFAULT_TIMEOUT_MS = 3000;
 const timeoutSchema = z.coerce.number().int().positive();
 
+// 429 e 5xx são temporários; os outros 4xx (como token expirado ou conta inexistente) não mudam com nova tentativa
+const isTemporaryStatus = (status: number) => status === 429 || status >= 500;
+
 @Injectable()
 export class HttpFinancialClient implements FinancialClient {
   private readonly baseUrl: string;
@@ -80,13 +83,18 @@ export class HttpFinancialClient implements FinancialClient {
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (error) {
+      // Rede ou timeout: temporário
       throw new FinancialServiceError(
         error instanceof Error ? error.message : 'request failed',
+        true,
       );
     }
 
     if (!response.ok) {
-      throw new FinancialServiceError(`HTTP ${response.status}`);
+      throw new FinancialServiceError(
+        `HTTP ${response.status}`,
+        isTemporaryStatus(response.status),
+      );
     }
 
     const result = schema.safeParse(await response.json());

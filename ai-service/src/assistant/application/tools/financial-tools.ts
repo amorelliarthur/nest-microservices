@@ -6,6 +6,8 @@ import { FinancialServiceError } from '../../../financial/domain/financial-servi
 import type { FinancialTransaction } from '../../../financial/domain/financial.types';
 import type { TransactionCategorizer } from '../../../transactions/application/transaction-categorizer';
 import type { TransactionCategory } from '../../../transactions/domain/transaction-category';
+import { retryWithBackoff } from '../../../llm/application/retry-with-backoff';
+import type { Sleep } from '../../../shared/sleep';
 import { TooManyNewDescriptionsError } from '../../../transactions/domain/too-many-new-descriptions.error';
 import { defineTool } from './tool';
 import type { Tool } from './tool';
@@ -15,10 +17,32 @@ export const MAX_TRANSACTIONS = 50;
 
 const logger = new Logger('FinancialTools');
 
-// Traduz erros do domínio financeiro em mensagens seguras para o modelo
-const safely = async <T>(operation: () => Promise<T>): Promise<T> => {
+export interface ToolRetry {
+  sleep: Sleep;
+  random: () => number;
+}
+
+// Até 3 tentativas por etapa: 300ms e 600ms de espera, mais o jitter
+const RETRY_OPTIONS = { maxAttempts: 3, baseDelayMs: 300 };
+
+const isTemporaryFinancialError = (
+  error: unknown,
+): error is FinancialServiceError =>
+  error instanceof FinancialServiceError && error.retryable;
+
+// Repete a etapa em falhas temporárias do financial (só leitura, então repetir é seguro)
+// e traduz erros do domínio financeiro em mensagens seguras para o modelo
+const safely = async <T>(
+  operation: () => Promise<T>,
+  retry: ToolRetry,
+): Promise<T> => {
   try {
-    return await operation();
+    return await retryWithBackoff(operation, RETRY_OPTIONS, {
+      ...retry,
+      logger,
+      label: 'financial service call',
+      isRetryable: isTemporaryFinancialError,
+    });
   } catch (error) {
     if (error instanceof AccountNotFoundError) {
       throw new ToolError('Account not found');
@@ -90,7 +114,11 @@ const accountIdField = z
 export const createFinancialTools = (
   financialData: FinancialDataService,
   categorizer: Pick<TransactionCategorizer, 'categorize'>,
+  retry: ToolRetry,
 ): Tool[] => {
+  const withRetry = <T>(operation: () => Promise<T>) =>
+    safely(operation, retry);
+
   // A categoria é um complemento: se falhar, a lista de transações continua disponível
   const categorizeSpending = async (
     userId: string,
@@ -123,7 +151,7 @@ export const createFinancialTools = (
         'Lists the bank accounts of the current user, with type and current balance.',
       schema: z.object({}),
       execute: (_args, { caller }) =>
-        safely(() => financialData.listAccounts(caller)),
+        withRetry(() => financialData.listAccounts(caller)),
     }),
 
     defineTool({
@@ -132,7 +160,7 @@ export const createFinancialTools = (
         'Returns the current balance of one account of the current user.',
       schema: z.object({ accountId: accountIdField }),
       execute: ({ accountId }, { caller }) =>
-        safely(async () => {
+        withRetry(async () => {
           const account = await financialData.getAccount(caller, accountId);
           return {
             accountId: account.id,
@@ -166,7 +194,7 @@ export const createFinancialTools = (
           .describe('DEPOSIT = money in; WITHDRAWAL and TRANSFER = money out'),
       }),
       execute: ({ accountId, from, to, type }, { caller }) =>
-        safely(async () => {
+        withRetry(async () => {
           // Datas em UTC: "to" inclui o dia inteiro
           const transactions = await financialData.listTransactions(
             caller,
