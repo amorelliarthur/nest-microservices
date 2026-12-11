@@ -14,6 +14,7 @@ import { TransactionCategorizer } from '../transactions/application/transaction-
 import { TransactionsModule } from '../transactions/transactions.module';
 import type { Clock } from '../shared/clock';
 import { AskAssistantUseCase } from './application/ask-assistant.use-case';
+import { DecideProposalUseCase } from './application/decide-proposal.use-case';
 import { createFinancialTools } from './application/tools/financial-tools';
 import { createKnowledgeTools } from './application/tools/knowledge-tools';
 import { createProposalTools } from './application/tools/proposal-tools';
@@ -26,6 +27,8 @@ import { PgConversationRepository } from './infra/pg-conversation.repository';
 import { AgentLoopLimitExceptionFilter } from './presentation/agent-loop-limit-exception.filter';
 import { AssistantController } from './presentation/assistant.controller';
 import { ConversationNotFoundExceptionFilter } from './presentation/conversation-not-found-exception.filter';
+import { ProposalExceptionFilter } from './presentation/proposal-exception.filter';
+import { ProposalsController } from './presentation/proposals.controller';
 
 const systemClock: Clock = () => new Date();
 
@@ -37,7 +40,7 @@ const systemClock: Clock = () => new Date();
     TransactionsModule,
     DatabaseModule,
   ],
-  controllers: [AssistantController],
+  controllers: [AssistantController, ProposalsController],
   providers: [
     {
       provide: ToolRegistry,
@@ -64,6 +67,7 @@ const systemClock: Clock = () => new Date();
     { provide: CLOCK, useValue: systemClock },
     { provide: APP_FILTER, useClass: AgentLoopLimitExceptionFilter },
     { provide: APP_FILTER, useClass: ConversationNotFoundExceptionFilter },
+    { provide: APP_FILTER, useClass: ProposalExceptionFilter },
     {
       provide: CONVERSATION_REPOSITORY,
       inject: [PG_POOL],
@@ -75,6 +79,7 @@ const systemClock: Clock = () => new Date();
       useFactory: (pool: Pool) => new PgTransactionProposalRepository(pool),
     },
     AskAssistantUseCase,
+    DecideProposalUseCase,
   ],
 })
 export class AssistantModule {}
