@@ -33,6 +33,24 @@ describe('toLlmProviderError', () => {
     expect(error).toMatchObject({ retryable: true });
   });
 
+  // AbortError: formato do SDK hoje (ele aborta o próprio controller sem motivo).
+  // TimeoutError: o que o fetch devolve se o SDK passar a repassar o motivo do AbortSignal.timeout
+  it.each(['AbortError', 'TimeoutError'])(
+    'marks a request cancelled by the timeout (%s) as retryable',
+    (name) => {
+      const error = toLlmProviderError(
+        new DOMException('The operation was aborted', name),
+      );
+
+      expect(error).toBeInstanceOf(LlmProviderError);
+      expect(error).toMatchObject({
+        retryable: true,
+        status: undefined,
+        message: expect.stringContaining('timed out') as string,
+      });
+    },
+  );
+
   it('returns unknown errors unchanged so bugs are not hidden', () => {
     const bug = new RangeError('boom');
 

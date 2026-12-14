@@ -1,4 +1,12 @@
-import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  HttpCode,
+  HttpStatus,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
+import { UserRateLimitGuard } from '../../rate-limit/presentation/user-rate-limit.guard';
 import type { AuthenticatedUser } from '../../shared/auth/authenticated-user';
 import { CurrentUser } from '../../shared/auth/current-user.decorator';
 import { ZodValidationPipe } from '../../shared/pipes/zod-validation.pipe';
@@ -12,6 +20,8 @@ export class AssistantController {
 
   @Post('ask')
   @HttpCode(HttpStatus.OK)
+  // Chama o LLM: conta no limite de requisições do usuário
+  @UseGuards(UserRateLimitGuard)
   ask(
     @Body(new ZodValidationPipe(askAssistantSchema)) input: AskAssistantInput,
     @CurrentUser() user: AuthenticatedUser,

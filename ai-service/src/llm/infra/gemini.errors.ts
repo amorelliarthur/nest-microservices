@@ -21,6 +21,15 @@ export const toLlmProviderError = (error: unknown): unknown => {
     );
   }
 
+  // Timeout: hoje o SDK rejeita com DOMException "AbortError"; "TimeoutError" é o que o
+  // fetch devolve se o SDK passar a repassar o motivo do AbortSignal.timeout
+  if (
+    error instanceof DOMException &&
+    (error.name === 'AbortError' || error.name === 'TimeoutError')
+  ) {
+    return new LlmProviderError('Gemini request timed out', true);
+  }
+
   // Qualquer outro erro é bug: devolve sem converter
   return error;
 };

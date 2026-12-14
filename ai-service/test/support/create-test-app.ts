@@ -9,6 +9,8 @@ import { FakeTransactionProposalRepository } from '../../src/assistant/testing/f
 import { FINANCIAL_CLIENT } from '../../src/financial/domain/financial-client.port';
 import type { FinancialClient } from '../../src/financial/domain/financial-client.port';
 import { FakeFinancialClient } from '../../src/financial/testing/fake-financial.client';
+import { RATE_LIMITER } from '../../src/rate-limit/domain/rate-limiter.port';
+import { FakeRateLimiter } from '../../src/rate-limit/testing/fake-rate-limiter';
 import { KNOWLEDGE_REPOSITORY } from '../../src/knowledge/domain/knowledge-repository.port';
 import { PG_POOL } from '../../src/shared/database/pg-pool.provider';
 import { InternalTokenVerifier } from '../../src/shared/auth/internal-token.verifier';
@@ -30,6 +32,7 @@ export interface TestAppOptions {
   transactionCategories?: FakeTransactionCategoryRepository;
   conversations?: FakeConversationRepository;
   proposals?: FakeTransactionProposalRepository;
+  rateLimiter?: FakeRateLimiter;
 }
 
 // Único lugar que monta a app de teste: TODA dependência externa é trocada por fake aqui
@@ -41,6 +44,8 @@ export const createTestApp = async ({
   transactionCategories = new FakeTransactionCategoryRepository(),
   conversations = new FakeConversationRepository(),
   proposals = new FakeTransactionProposalRepository(),
+  // Sem limite por padrão: só os testes de rate limit configuram um
+  rateLimiter = new FakeRateLimiter(),
 }: TestAppOptions = {}) => {
   const llm = new FakeLlmProvider(llmReplies);
   // Keys generated per app: tests issue tokens like the auth service would
@@ -63,6 +68,8 @@ export const createTestApp = async ({
     .useValue(conversations)
     .overrideProvider(TRANSACTION_PROPOSAL_REPOSITORY)
     .useValue(proposals)
+    .overrideProvider(RATE_LIMITER)
+    .useValue(rateLimiter)
     // Without this override the CI (no .env) would have no public key
     .overrideProvider(InternalTokenVerifier)
     .useValue(new InternalTokenVerifier(tokens.publicKey))
