@@ -2,6 +2,7 @@ import type { Caller } from '../../shared/auth/caller';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { LLM_PROVIDER } from '../../llm/domain/llm-provider.port';
 import type {
+  GenerateResult,
   LlmMessage,
   LlmProvider,
   ToolCall,
@@ -16,8 +17,8 @@ import type {
   ConversationTurn,
 } from '../domain/conversation-repository.port';
 import type { TransactionProposal } from '../domain/transaction-proposal';
-import { resolveCitations, SourceCollector } from './citations';
-import type { Citation } from './citations';
+import { CitationStream, resolveCitations, SourceCollector } from './citations';
+import type { Citation, ResolvedAnswer } from './citations';
 import { ToolRegistry } from './tools/tool-registry';
 import type { ToolResult } from './tools/tool-registry';
 
@@ -42,6 +43,30 @@ export interface AssistantAnswer {
   sources: Citation[];
   proposals: ProposalView[];
   toolsUsed: string[];
+}
+
+type AnswerWithoutId = Omit<AssistantAnswer, 'conversationId'>;
+
+// Eventos do stream, na ordem em que acontecem:
+// - tool: o assistente vai consultar uma tool (só o nome; os resultados não saem)
+// - text: um pedaço da resposta, com as citações já numeradas
+// - reset: o texto enviado até aqui era de uma etapa que acabou chamando tools; descarte-o
+// - done: a resposta completa, igual à de POST /assistant/ask
+export type AssistantStreamEvent =
+  | { type: 'tool'; name: string }
+  | { type: 'text'; text: string }
+  | { type: 'reset' }
+  | ({ type: 'done' } & AssistantAnswer);
+
+// O que vale para uma pergunta inteira, em todas as iterações do loop
+interface AnswerState {
+  system: string;
+  definitions: ReturnType<ToolRegistry['definitions']>;
+  messages: LlmMessage[];
+  toolsUsed: string[];
+  // Só fontes devolvidas nesta pergunta podem ser citadas
+  sources: SourceCollector;
+  proposals: TransactionProposal[];
 }
 
 const toProposalView = (proposal: TransactionProposal): ProposalView => ({
@@ -106,7 +131,99 @@ export class AskAssistantUseCase {
     caller: Caller,
     conversationId?: string,
   ): Promise<AssistantAnswer> {
-    // A conversa é conferida antes de chamar o modelo: conversa alheia não gasta tokens
+    const history = await this.loadHistory(caller, conversationId);
+    const state = this.start(question, history);
+
+    for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
+      const response = await this.llm.generate(this.requestFor(state));
+
+      if (response.toolCalls.length === 0) {
+        const result = this.finish(
+          resolveCitations(response.text, state.sources),
+          state,
+        );
+        return this.remember(question, caller, conversationId, result);
+      }
+
+      await this.runTools(response, caller, state);
+    }
+
+    throw new AgentLoopLimitError(MAX_ITERATIONS);
+  }
+
+  // A conversa é conferida antes de devolver o stream: um 404 ainda pode ser respondido
+  // como status HTTP, antes de qualquer evento. Só a resposta final sai em pedaços
+  async stream(
+    question: string,
+    caller: Caller,
+    conversationId?: string,
+    signal?: AbortSignal,
+  ): Promise<AsyncIterable<AssistantStreamEvent>> {
+    const history = await this.loadHistory(caller, conversationId);
+    return this.streamAnswer(question, caller, conversationId, history, signal);
+  }
+
+  private async *streamAnswer(
+    question: string,
+    caller: Caller,
+    conversationId: string | undefined,
+    history: ConversationTurn[],
+    signal: AbortSignal | undefined,
+  ): AsyncIterable<AssistantStreamEvent> {
+    const state = this.start(question, history);
+
+    for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
+      // Uma numeração por etapa: se a etapa acabar chamando tools, o texto dela é descartado
+      const citations = new CitationStream(state.sources);
+      let answer = '';
+      let response: GenerateResult | undefined;
+
+      for await (const event of this.llm.stream({
+        ...this.requestFor(state),
+        signal,
+      })) {
+        if (event.type === 'done') {
+          response = event.result;
+          continue;
+        }
+        const text = citations.push(event.text);
+        if (text) {
+          answer += text;
+          yield { type: 'text', text };
+        }
+      }
+      if (!response) throw new Error('LLM stream ended without a result');
+
+      if (response.toolCalls.length === 0) {
+        const rest = citations.flush();
+        if (rest) yield { type: 'text', text: rest };
+        const result = this.finish(
+          { answer: answer + rest, ...citations.result() },
+          state,
+        );
+        // Chega aqui só se o cliente leu até o fim: quem desconecta não grava a troca
+        yield {
+          type: 'done',
+          ...(await this.remember(question, caller, conversationId, result)),
+        };
+        return;
+      }
+
+      if (answer) yield { type: 'reset' };
+      for (const call of response.toolCalls) {
+        yield { type: 'tool', name: call.name };
+      }
+      await this.runTools(response, caller, state);
+    }
+
+    throw new AgentLoopLimitError(MAX_ITERATIONS);
+  }
+
+  // A conversa é conferida antes de chamar o modelo: conversa alheia não gasta tokens
+  private async loadHistory(
+    caller: Caller,
+    conversationId: string | undefined,
+  ): Promise<ConversationTurn[]> {
     const history = conversationId
       ? await this.conversations.recentTurns(
           caller.userId,
@@ -115,81 +232,63 @@ export class AskAssistantUseCase {
         )
       : [];
     if (history === null) throw new ConversationNotFoundError();
-
-    const result = await this.answer(question, caller, history);
-
-    // Só respostas concluídas entram na memória: uma falha não deixa pergunta sem resposta
-    const id =
-      conversationId ?? (await this.conversations.start(caller.userId));
-    await this.conversations.addTurn(caller.userId, id, {
-      question,
-      answer: result.answer,
-    });
-    return { conversationId: id, ...result };
+    return history;
   }
 
-  private async answer(
-    question: string,
+  private start(question: string, history: ConversationTurn[]): AnswerState {
+    return {
+      system: buildSystemPrompt(this.clock().toISOString().slice(0, 10)),
+      definitions: this.tools.definitions(),
+      messages: [
+        ...toHistoryMessages(history),
+        { role: 'user', content: question },
+      ],
+      toolsUsed: [],
+      sources: new SourceCollector(),
+      proposals: [],
+    };
+  }
+
+  private requestFor(state: AnswerState) {
+    return {
+      system: state.system,
+      messages: state.messages,
+      tools: state.definitions,
+    };
+  }
+
+  private async runTools(
+    response: GenerateResult,
     caller: Caller,
-    history: ConversationTurn[],
-  ): Promise<Omit<AssistantAnswer, 'conversationId'>> {
-    const system = buildSystemPrompt(this.clock().toISOString().slice(0, 10));
-    const definitions = this.tools.definitions();
-    const toolsUsed: string[] = [];
-    // Uma coleção por pergunta: só fontes devolvidas nesta conversa podem ser citadas
-    const sources = new SourceCollector();
-    const proposals: TransactionProposal[] = [];
-    let messages: LlmMessage[] = [
-      ...toHistoryMessages(history),
-      { role: 'user', content: question },
+    state: AnswerState,
+  ): Promise<void> {
+    // O caller vem da requisição autenticada, nunca dos argumentos do modelo
+    const results = await Promise.all(
+      response.toolCalls.map((call) =>
+        this.tools.execute(call, {
+          caller,
+          sources: state.sources,
+          proposals: state.proposals,
+        }),
+      ),
+    );
+
+    state.toolsUsed.push(...response.toolCalls.map((call) => call.name));
+    state.messages = [
+      ...state.messages,
+      {
+        role: 'assistant',
+        content: response.text,
+        toolCalls: response.toolCalls,
+      },
+      ...response.toolCalls.map((call, i) => toToolMessage(call, results[i])),
     ];
-
-    for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
-      const response = await this.llm.generate({
-        system,
-        messages,
-        tools: definitions,
-      });
-
-      if (response.toolCalls.length === 0) {
-        return {
-          ...this.finish(response.text, sources, toolsUsed),
-          proposals: proposals.map(toProposalView),
-        };
-      }
-
-      // O caller vem da requisição autenticada, nunca dos argumentos do modelo
-      const results = await Promise.all(
-        response.toolCalls.map((call) =>
-          this.tools.execute(call, { caller, sources, proposals }),
-        ),
-      );
-
-      toolsUsed.push(...response.toolCalls.map((call) => call.name));
-      messages = [
-        ...messages,
-        {
-          role: 'assistant',
-          content: response.text,
-          toolCalls: response.toolCalls,
-        },
-        ...response.toolCalls.map((call, i) => toToolMessage(call, results[i])),
-      ];
-    }
-
-    throw new AgentLoopLimitError(MAX_ITERATIONS);
   }
 
   private finish(
-    text: string,
-    sources: SourceCollector,
-    toolsUsed: string[],
-  ): Omit<AssistantAnswer, 'conversationId' | 'proposals'> {
-    const { answer, citations, unknownSourceIds } = resolveCitations(
-      text,
-      sources,
-    );
-
+    { answer, citations, unknownSourceIds }: ResolvedAnswer,
+    state: AnswerState,
+  ): AnswerWithoutId {
     // Monitoramento de citações inventadas: o modelo citou fontes que a busca não devolveu
     if (unknownSourceIds.length > 0) {
       this.logger.warn(
@@ -197,6 +296,27 @@ export class AskAssistantUseCase {
       );
     }
 
-    return { answer, sources: citations, toolsUsed };
+    return {
+      answer,
+      sources: citations,
+      proposals: state.proposals.map(toProposalView),
+      toolsUsed: state.toolsUsed,
+    };
+  }
+
+  // Só respostas concluídas entram na memória: uma falha não deixa pergunta sem resposta
+  private async remember(
+    question: string,
+    caller: Caller,
+    conversationId: string | undefined,
+    result: AnswerWithoutId,
+  ): Promise<AssistantAnswer> {
+    const id =
+      conversationId ?? (await this.conversations.start(caller.userId));
+    await this.conversations.addTurn(caller.userId, id, {
+      question,
+      answer: result.answer,
+    });
+    return { conversationId: id, ...result };
   }
 }

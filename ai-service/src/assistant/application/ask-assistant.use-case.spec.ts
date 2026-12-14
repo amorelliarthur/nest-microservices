@@ -10,6 +10,7 @@ import {
   MAX_HISTORY_TURNS,
   MAX_ITERATIONS,
 } from './ask-assistant.use-case';
+import type { AssistantStreamEvent } from './ask-assistant.use-case';
 import { defineTool } from './tools/tool';
 import { ToolRegistry } from './tools/tool-registry';
 
@@ -343,6 +344,184 @@ describe('AskAssistantUseCase', () => {
       expect(system).toContain('propose_transaction');
       expect(system).toContain('never say that a transaction was done');
       expect(system).not.toContain('You can only read data');
+    });
+  });
+
+  describe('stream', () => {
+    const collect = async (events: AsyncIterable<AssistantStreamEvent>) => {
+      const all: AssistantStreamEvent[] = [];
+      for await (const event of events) all.push(event);
+      return all;
+    };
+
+    it('streams the final answer in chunks and ends with the same result as execute', async () => {
+      const { useCase, conversations } = makeSut([
+        { chunks: ['Olá!', ' Como posso', ' ajudar?'] },
+      ]);
+
+      const events = await collect(await useCase.stream('Oi', caller));
+
+      expect(events.slice(0, 3)).toEqual([
+        { type: 'text', text: 'Olá!' },
+        { type: 'text', text: ' Como posso' },
+        { type: 'text', text: ' ajudar?' },
+      ]);
+      const done = events.at(-1);
+      expect(done).toEqual({
+        type: 'done',
+        conversationId: expect.any(String) as string,
+        answer: 'Olá! Como posso ajudar?',
+        sources: [],
+        proposals: [],
+        toolsUsed: [],
+      });
+      expect(
+        conversations.turnsOf(
+          (done as { conversationId: string }).conversationId,
+        ),
+      ).toEqual([{ question: 'Oi', answer: 'Olá! Como posso ajudar?' }]);
+    });
+
+    it('announces each tool before running it and streams only the final answer', async () => {
+      const { llm, useCase } = makeSut([
+        { toolCalls: [toolCall('get_value', { key: 'saldo' })] },
+        { chunks: ['Seu valor', ' é saldo-user-1.'] },
+      ]);
+
+      const events = await collect(await useCase.stream('Valor?', caller));
+
+      expect(events.map((e) => e.type)).toEqual([
+        'tool',
+        'text',
+        'text',
+        'done',
+      ]);
+      expect(events[0]).toEqual({ type: 'tool', name: 'get_value' });
+      expect(llm.requests[1].messages.at(-1)).toMatchObject({
+        role: 'tool',
+        content: JSON.stringify({ value: 'saldo-user-1-internal-token-1' }),
+      });
+    });
+
+    it('resolves citations split between chunks, never sending a raw sourceId', async () => {
+      const { useCase } = makeSut([
+        { toolCalls: [toolCall('find_doc', {})] },
+        { chunks: ['Texto [doc#se', 'cao].'] },
+      ]);
+
+      const events = await collect(await useCase.stream('Pergunta', caller));
+
+      const text = events
+        .map((e) => (e.type === 'text' ? e.text : ''))
+        .join('');
+      expect(text).toBe('Texto [1].');
+      expect(events.at(-1)).toMatchObject({
+        answer: 'Texto [1].',
+        sources: [{ id: 1, document: 'Documento', section: 'Seção' }],
+      });
+    });
+
+    it('tells the client to discard text of a step that ended up calling tools', async () => {
+      const { useCase } = makeSut([
+        {
+          chunks: ['Vou verificar.'],
+          toolCalls: [toolCall('get_value', { key: 'a' })],
+        },
+        { chunks: ['Pronto.'] },
+      ]);
+
+      const events = await collect(await useCase.stream('Valor?', caller));
+
+      expect(events.map((e) => e.type)).toEqual([
+        'text',
+        'reset',
+        'tool',
+        'text',
+        'done',
+      ]);
+      expect(events.at(-1)).toMatchObject({ answer: 'Pronto.' });
+    });
+
+    it('returns the proposals created while answering in the final event', async () => {
+      const { useCase } = makeSut([
+        { toolCalls: [toolCall('propose', {})] },
+        'Preparei a transferência.',
+      ]);
+
+      const events = await collect(await useCase.stream('Transfira', caller));
+
+      expect(events.at(-1)).toMatchObject({
+        proposals: [{ id: 'prop-1', amount: 300.5 }],
+        toolsUsed: ['propose'],
+      });
+    });
+
+    it('rejects a conversation of another user before streaming anything', async () => {
+      const conversations = new FakeConversationRepository();
+      const id = await conversations.start('user-2');
+      const { llm, useCase } = makeSut(['Ok'], conversations);
+
+      await expect(useCase.stream('Oi', caller, id)).rejects.toThrow(
+        ConversationNotFoundError,
+      );
+      expect(llm.requests).toHaveLength(0);
+    });
+
+    it('does not store a turn when the stream fails in the middle', async () => {
+      const conversations = new FakeConversationRepository();
+      const id = await conversations.start('user-1');
+      const { useCase } = makeSut(
+        [{ chunks: ['Olá'], error: new Error('boom') }],
+        conversations,
+      );
+
+      await expect(
+        collect(await useCase.stream('Oi', caller, id)),
+      ).rejects.toThrow('boom');
+      expect(conversations.turnsOf(id)).toEqual([]);
+    });
+
+    it('does not store a turn when the client stops reading', async () => {
+      const conversations = new FakeConversationRepository();
+      const id = await conversations.start('user-1');
+      const { useCase } = makeSut(
+        [{ chunks: ['Olá', ' mundo'] }],
+        conversations,
+      );
+
+      for await (const event of await useCase.stream('Oi', caller, id)) {
+        if (event.type === 'text') break;
+      }
+
+      expect(conversations.turnsOf(id)).toEqual([]);
+    });
+
+    it('passes the cancellation signal to every call to the model', async () => {
+      const controller = new AbortController();
+      const { llm, useCase } = makeSut([
+        { toolCalls: [toolCall('get_value', { key: 'a' })] },
+        'Pronto.',
+      ]);
+
+      await collect(
+        await useCase.stream('Oi', caller, undefined, controller.signal),
+      );
+
+      expect(llm.requests.map((r) => r.signal)).toEqual([
+        controller.signal,
+        controller.signal,
+      ]);
+    });
+
+    it('stops after the iteration limit', async () => {
+      const endless = Array.from({ length: MAX_ITERATIONS + 1 }, () => ({
+        toolCalls: [toolCall('get_value', { key: 'a' })],
+      }));
+      const { useCase } = makeSut(endless);
+
+      await expect(
+        collect(await useCase.stream('Loop', caller)),
+      ).rejects.toThrow(AgentLoopLimitError);
     });
   });
 });
