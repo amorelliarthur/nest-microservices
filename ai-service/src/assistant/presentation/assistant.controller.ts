@@ -77,12 +77,22 @@ export class AssistantController {
     @Res() res: Response,
   ): Promise<void> {
     const cancel = new AbortController();
+    // Cliente desconectou antes do fim: cancela a chamada ao modelo e não grava a troca.
+    // Registrado antes de qualquer espera, porque ele pode desconectar enquanto a conversa carrega
+    res.on('close', () => {
+      if (!res.writableFinished) cancel.abort();
+    });
     const events = await this.askAssistant.stream(
       input.question,
       { userId: user.id, internalToken: user.internalToken },
       input.conversationId,
       cancel.signal,
     );
+    // Desconectou durante a espera: nem começa a gerar a resposta
+    if (cancel.signal.aborted) {
+      res.end();
+      return;
+    }
 
     res.status(HttpStatus.OK).set({
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -92,10 +102,6 @@ export class AssistantController {
       'X-Accel-Buffering': 'no',
     });
     res.flushHeaders();
-    // Cliente desconectou antes do fim: cancela a chamada ao modelo e não grava a troca
-    res.on('close', () => {
-      if (!res.writableFinished) cancel.abort();
-    });
 
     try {
       for await (const event of events) {

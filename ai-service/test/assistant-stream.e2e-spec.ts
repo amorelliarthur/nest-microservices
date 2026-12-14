@@ -243,6 +243,51 @@ describe('POST /assistant/ask/stream (e2e)', () => {
     ]);
   });
 
+  it('never calls the model when the client disconnects while the conversation loads', async () => {
+    // O histórico só volta quando o teste libera: o cliente desconecta antes disso
+    let releaseHistory!: () => void;
+    const historyReleased = new Promise<void>((r) => (releaseHistory = r));
+    class SlowConversationRepository extends FakeConversationRepository {
+      override async recentTurns(
+        userId: string,
+        conversationId: string,
+        limit: number,
+      ) {
+        await historyReleased;
+        return super.recentTurns(userId, conversationId, limit);
+      }
+    }
+    const conversations = new SlowConversationRepository();
+    const id = await conversations.start('user-1');
+    await createApp([{ chunks: ['Você tem R$ 1.500,50.'] }], { conversations });
+    await app.listen(0);
+    const server = app.getHttpServer() as unknown as Server;
+    const { port } = server.address() as AddressInfo;
+
+    const req = httpRequest({
+      port,
+      method: 'POST',
+      path: '/assistant/ask/stream',
+      headers: {
+        ...authHeaders('user-1'),
+        'content-type': 'application/json',
+      },
+    });
+    req.on('error', () => undefined);
+    req.end(
+      JSON.stringify({ question: 'Qual é o meu saldo?', conversationId: id }),
+    );
+    // Espera a requisição chegar ao repositório e então desconecta
+    await new Promise((r) => setTimeout(r, 100));
+    req.destroy();
+    await new Promise((r) => setTimeout(r, 100));
+    releaseHistory();
+    await new Promise((r) => setTimeout(r, 100));
+
+    expect(llm.requests).toHaveLength(0);
+    expect(conversations.turnsOf(id)).toEqual([]);
+  });
+
   it('cancels the model call and stores nothing when the client disconnects', async () => {
     const conversations = new FakeConversationRepository();
     const id = await conversations.start('user-1');
