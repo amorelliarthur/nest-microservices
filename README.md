@@ -35,7 +35,9 @@ Arquitetura de microserviços em NestJS com gerenciamento de usuários, serviço
 - Structured outputs validados com Zod, com retry enviando o erro de validação ao modelo
 - Tool calling: assistente financeiro que consulta dados reais com verificação de dono da conta
 - Defesas contra prompt injection: saídas restritas por schema e resultados de tools tratados como dados
-- Resiliência a falhas do LLM com decorators: classificação de erros, retry com backoff exponencial e fallback de modelo
+- Resiliência a falhas do LLM com decorators: timeout, classificação de erros, retry com backoff exponencial e fallback de modelo
+- Rate limit por usuário nas rotas que chamam o LLM (controle de custo), com o contador no PostgreSQL
+- Métricas do LLM no Prometheus: chamadas, erros, tokens e latência por modelo
 - Testes unitários e e2e do ai-service sem chamadas reais ao LLM (fakes), escritos antes da implementação
 
 ---
@@ -254,15 +256,40 @@ O provider de LLM é montado como uma cadeia de decorators, todos implementando 
 
 ```
 FallbackLlmProvider
- ├── RetryingLlmProvider → GeminiProvider (modelo principal)
- └── RetryingLlmProvider → GeminiProvider (modelo reserva, opcional)
+ ├── RetryingLlmProvider → MeteredLlmProvider → GeminiProvider (modelo principal)
+ └── RetryingLlmProvider → MeteredLlmProvider → GeminiProvider (modelo reserva, opcional)
 ```
 
-- **Classificação de erros:** `429`, `5xx` e falhas de rede são temporários; `400`, `401`, `403` e `404` são permanentes
+- **Timeout:** cada chamada ao Gemini é cancelada depois de `GEMINI_TIMEOUT_MS` (padrão 20 segundos). O prazo vale para cada tentativa, e o timeout conta como erro temporário: entra no retry e no fallback. Com 3 tentativas por modelo e 2 modelos, o pior caso de uma chamada fica em cerca de 2 minutos, mais as esperas do retry
+- **Classificação de erros:** `429`, `5xx`, falhas de rede e timeout são temporários; `400`, `401`, `403` e `404` são permanentes
 - **Retry:** até 3 tentativas por modelo, com backoff exponencial e jitter, apenas para erros temporários
 - **Fallback:** se o modelo principal esgotar as tentativas, o modelo reserva assume; erros de configuração (como um modelo inexistente) não acionam o fallback, para não ficarem escondidos
 - **Resposta ao cliente:** `503` para indisponibilidade temporária e `502` para falhas permanentes, sem expor detalhes do provedor
 - **Logs:** falhas temporárias são registradas como `WARN`; falhas permanentes, que exigem ação (modelo ou chave inválidos), como `ERROR`
+
+### Métricas do LLM
+
+O `MeteredLlmProvider` fica dentro do retry, então cada tentativa, de cada modelo, é medida. As métricas saem no `GET /metrics` do ai-service, junto com as métricas padrão do Node.js:
+
+| Métrica                           | Labels                | O que mede                                              |
+| --------------------------------- | --------------------- | ------------------------------------------------------- |
+| `ai_llm_requests_total`           | `provider`, `outcome` | Chamadas ao modelo                                       |
+| `ai_llm_request_duration_seconds` | `provider`, `outcome` | Duração de cada chamada (histograma)                    |
+| `ai_llm_tokens_total`             | `provider`, `type`    | Tokens de entrada (`input`) e de saída (`output`)       |
+
+- **`provider`:** o modelo, como `gemini:gemini-3.5-flash-lite`
+- **`outcome`:** `success`, `retryable_error` (temporário, inclusive timeout), `permanent_error` ou `unexpected_error` (um erro que não veio do provedor, ou seja, um bug)
+- **Tudo que chama o LLM entra na conta:** a classificação, o assistente e as classificações em lote que o `list_transactions` dispara
+- **Rota pública:** o `/metrics` é a única rota com o decorator `@Public()`, que a libera do guard global do token interno. Ela não expõe dados de usuários
+
+### Rate limit por usuário
+
+`POST /ai/assistant/ask` e `POST /ai/transactions/classify` chamam o LLM e dividem um mesmo limite por usuário: `AI_RATE_LIMIT_MAX_REQUESTS` requisições (padrão 30) a cada `AI_RATE_LIMIT_WINDOW_SECONDS` segundos (padrão 3600).
+
+- **Acima do limite:** `429` com o header `Retry-After` (segundos até a janela acabar), sem chamar o modelo
+- **Quem é contado:** o usuário do token interno, verificado antes da contagem. Requisições sem token recebem `401` e não contam
+- **Fora do limite:** a aprovação e a recusa de propostas, que nunca chamam o modelo
+- **Contador no PostgreSQL:** tabela `user_rate_limits` do banco `ai`, com janela fixa calculada pelo relógio do PostgreSQL. A soma é atômica (`INSERT ... ON CONFLICT`), então requisições simultâneas e várias instâncias do serviço dividem a mesma contagem. As janelas antigas do usuário são apagadas na requisição seguinte dele
 
 ### Retry das etapas do agente
 
@@ -407,6 +434,9 @@ O assistente cita os trechos da base que usou. No texto, cada citação aparece 
 - Na categorização, só os primeiros 200 caracteres de cada descrição contam: descrições iguais até esse ponto recebem a mesma categoria
 - As citações garantem que toda fonte exibida é real, mas não que toda frase tenha fonte
 - O fallback usa outro modelo do mesmo provedor e não protege contra uma indisponibilidade geral do Gemini
+- O rate limit conta requisições, não tokens: uma pergunta que usa várias tools (e várias classificações em lote) custa o mesmo que uma pergunta simples. As métricas de tokens mostram o custo real
+- O timeout cobre só a geração de texto; as chamadas de embeddings (busca na base e ingestão) continuam sem prazo
+- O `/metrics` do ai-service também é alcançável pelo gateway em `/ai/metrics`, por qualquer usuário autenticado. As métricas não têm dados de usuários, mas mostram os modelos usados e o volume de tokens
 - O token interno vale 2 minutos: uma pergunta que demore mais que isso (por exemplo, com retries do LLM em várias iterações) recebe `401` do financial no meio do loop, e a tool devolve erro ao modelo
 
 ---
@@ -564,6 +594,7 @@ O Prometheus coleta essas métricas periodicamente e o Grafana as exibe em dashb
 [ auth-service      :3001/metrics ]   ← Prometheus coleta a cada 15s
 [ api-gateway       :3002/metrics ]     via host.docker.internal
 [ financial-service :3004/metrics ]
+[ ai-service        :3006/metrics ]   ← inclui as métricas do LLM
               |
               v
         [ Prometheus :9090 ]  → armazena as métricas
@@ -659,14 +690,17 @@ PORT=3006
 GEMINI_API_KEY=<sua-chave-do-google-ai-studio>
 GEMINI_MODEL=gemini-3.5-flash-lite
 GEMINI_FALLBACK_MODEL=gemini-3.1-flash-lite
+GEMINI_TIMEOUT_MS=20000
 FINANCIAL_SERVER=http://localhost:3004
 FINANCIAL_TIMEOUT_MS=3000
+AI_RATE_LIMIT_MAX_REQUESTS=30
+AI_RATE_LIMIT_WINDOW_SECONDS=3600
 DATABASE_URL=postgres://admin:admin@localhost:5432/ai
 KNOWLEDGE_MAX_DISTANCE=0.35
 INTERNAL_JWT_PUBLIC_KEY_B64=<chave-publica-gerada-pelo-script>
 ```
 
-O `GEMINI_FALLBACK_MODEL` é opcional: sem ele, o serviço usa apenas o modelo principal. O `KNOWLEDGE_MAX_DISTANCE` também é opcional (padrão `0.35`); um valor inválido impede o serviço de subir.
+O `GEMINI_FALLBACK_MODEL` é opcional: sem ele, o serviço usa apenas o modelo principal. O `KNOWLEDGE_MAX_DISTANCE` (padrão `0.35`), o `GEMINI_TIMEOUT_MS` (padrão `20000`) e as variáveis `AI_RATE_LIMIT_*` (padrão de 30 requisições por 3600 segundos) também são opcionais; um valor inválido impede o serviço de subir.
 
 As chaves do token interno e o segredo do gateway são gerados como explicado em [Modelo de confiança entre os serviços](#modelo-de-confiança-entre-os-serviços). Cada serviço também traz um `.env.example`.
 
@@ -747,7 +781,7 @@ npm run migration:run
 
 No ai-service, as migrations também criam a extensão `vector` e as tabelas
 `knowledge_chunks`, `transaction_categories`, `conversations`,
-`conversation_turns` e `transaction_proposals` no banco `ai`:
+`conversation_turns`, `transaction_proposals` e `user_rate_limits` no banco `ai`:
 
 ```bash
 cd ai-service
@@ -1054,12 +1088,21 @@ Formato padrão das respostas de erro:
 }
 ```
 
-No ai-service, falhas do provedor de LLM retornam `503` quando são temporárias (vale tentar de novo) e `502` quando são permanentes, sempre com uma mensagem genérica:
+No ai-service, falhas do provedor de LLM (inclusive timeout) retornam `503` quando são temporárias (vale tentar de novo) e `502` quando são permanentes, sempre com uma mensagem genérica:
 
 ```json
 {
   "statusCode": 503,
   "message": "The AI service is temporarily unavailable. Please try again shortly."
+}
+```
+
+Acima do rate limit por usuário, a resposta é `429`, com o header `Retry-After`:
+
+```json
+{
+  "statusCode": 429,
+  "message": "Too many requests to the AI service. Please try again later."
 }
 ```
 
@@ -1108,7 +1151,7 @@ O projeto possui testes unitários com Jest cobrindo a lógica de negócio dos s
 | `user`       | Criação (novo, CPF/email duplicado, reativação de deletado), validação de CPF (dígitos verificadores, máscara, valores que não são texto), busca por ID com cache (HIT/MISS), autenticação, atualização e remoção (soft delete), token interno nas rotas protegidas (x-user-* ignorados), login só com o token de serviço do auth, falha ao publicar evento no RabbitMQ registrada como erro                                                                                                                                                                                   |
 | `financial`  | Transações (depósito, saque, transferência, saldo insuficiente, gravação como PENDING, FAILED com motivo, job repetido sem movimentar de novo, consulta de status com verificação de dono, rotina que encerra as PENDING antigas como FAILED, com teste de integração no PostgreSQL num fuso à frente de UTC, inclusive com a sessão do PostgreSQL em outro fuso), datas (`createdAt`, `updatedAt`) lidas como o instante gravado com o processo fora de UTC, migration para `timestamptz` recusada numa sessão fora de UTC, contas (criação, conflito de tipo duplicado, busca, desativação), verificação do token interno (chave, algoritmo, emissor, audiência, validade), níveis de log do worker e dos eventos do RabbitMQ (falha de job com nova tentativa como aviso e definitiva como erro, falha de publicação como erro, conta já existente como aviso), e2e subindo a aplicação inteira (métricas, rota protegida recusada sem token interno e liberada com ele)                                                                                                                                                                                                   |
 | `gateway`    | Rate limiting (incremento, TTL, bloqueio em 429, IP da conexão sem confiar no `x-forwarded-for`), rotas públicas vs protegidas, autenticação (token válido/inválido/ausente, serviço indisponível), descarte de headers internos forjados e repasse só do token interno, bloqueio de `/user/authenticate` (inclusive variações de caixa, barras e encoding)                                                                                                                                                                                  |
-| `ai-service` | Structured output (retry e erro), mapeamento Gemini, classificação de erros do provedor, retry com backoff, retry das etapas do agente em falhas temporárias do financial, fallback de modelo, verificação de dono, tools financeiras (totais em centavos, gastos vs transferências, gastos por categoria, filtros, truncamento), classificação em lote com categorias guardadas no PostgreSQL, loop do agente (limite de iterações), memória de conversa (histórico limitado, conversa de outro usuário recusada, gravação no PostgreSQL), propostas de transação (só contas do próprio usuário, aprovação de uso único com prazo, duas aprovações simultâneas no PostgreSQL, sem retry na criação), e2e com guard, validação e erros 401/400/404/409/502/503, token interno no guard e repasse ao financial |
+| `ai-service` | Structured output (retry e erro), mapeamento Gemini, classificação de erros do provedor, timeout do LLM (confirmado com o SDK contra um servidor local que não responde), retry com backoff, retry das etapas do agente em falhas temporárias do financial, fallback de modelo, verificação de dono, tools financeiras (totais em centavos, gastos vs transferências, gastos por categoria, filtros, truncamento), classificação em lote com categorias guardadas no PostgreSQL, loop do agente (limite de iterações), memória de conversa (histórico limitado, conversa de outro usuário recusada, gravação no PostgreSQL), propostas de transação (só contas do próprio usuário, aprovação de uso único com prazo, duas aprovações simultâneas no PostgreSQL, sem retry na criação), métricas do LLM por modelo e resultado (tokens, latência, erros), rate limit por usuário (contagem atômica e janelas no PostgreSQL), e2e com guard, validação e erros 401/400/404/409/429/502/503, `/metrics` público com as outras rotas protegidas, token interno no guard e repasse ao financial |
 
 No ai-service, os testes foram escritos antes da implementação (test-first), e os testes e2e sobem a aplicação inteira trocando o LLM e o financial-service por fakes. Por isso o CI não precisa de chave de API nem gasta cota do provedor. Tempo e aleatoriedade (relógio, espera do retry e jitter) são injetados, então os testes de retry rodam sem esperas reais.
 

@@ -10,7 +10,8 @@ import { GeminiProvider } from './gemini.provider';
 import { createLlmMetrics } from './llm-metrics';
 import { MeteredLlmProvider } from './metered-llm.provider';
 
-// 3 tentativas x 2 modelos x 20s cabem nos 2 minutos do token interno
+// Sem um prazo, o SDK espera até 10 minutos. No pior caso (3 tentativas x 2 modelos x 20s),
+// uma chamada leva cerca de 2 minutos, mais as esperas do retry
 const DEFAULT_TIMEOUT_MS = 20_000;
 const timeoutSchema = z.coerce.number().int().positive();
 
