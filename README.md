@@ -37,6 +37,7 @@ Arquitetura de microserviços em NestJS com gerenciamento de usuários, serviço
 - Defesas contra prompt injection: saídas restritas por schema e resultados de tools tratados como dados
 - Resiliência a falhas do LLM com decorators: timeout, classificação de erros, retry com backoff exponencial e fallback de modelo
 - Rate limit por usuário nas rotas que chamam o LLM (controle de custo), com o contador no PostgreSQL
+- Respostas do assistente em streaming (Server-Sent Events), com citações numeradas enquanto o texto chega
 - Métricas do LLM no Prometheus: chamadas, erros, tokens e latência por modelo
 - Testes unitários e e2e do ai-service sem chamadas reais ao LLM (fakes), escritos antes da implementação
 
@@ -215,6 +216,7 @@ Responsabilidades:
 - Classificar a descrição de uma transação em uma categoria fixa (structured output)
 - Responder perguntas em linguagem natural sobre as finanças do próprio usuário (tool calling)
 - Lembrar as trocas anteriores de uma conversa (memória de conversa no PostgreSQL)
+- Entregar a resposta em pedaços, conforme o modelo escreve (streaming com Server-Sent Events)
 - Propor depósitos, saques e transferências que só são executados com a aprovação do usuário (human-in-the-loop)
 - Isolar o provedor de LLM atrás da porta `LlmProvider`, permitindo trocar de modelo ou provedor sem alterar regras de negócio
 
@@ -278,13 +280,13 @@ O `MeteredLlmProvider` fica dentro do retry, então cada tentativa, de cada mode
 | `ai_llm_tokens_total`             | `provider`, `type`    | Tokens de entrada (`input`) e de saída (`output`)       |
 
 - **`provider`:** o modelo, como `gemini:gemini-3.5-flash-lite`
-- **`outcome`:** `success`, `retryable_error` (temporário, inclusive timeout), `permanent_error` ou `unexpected_error` (um erro que não veio do provedor, ou seja, um bug)
+- **`outcome`:** `success`, `retryable_error` (temporário, inclusive timeout), `permanent_error`, `unexpected_error` (um erro que não veio do provedor, ou seja, um bug) ou `cancelled` (stream interrompido porque o cliente desconectou)
 - **Tudo que chama o LLM entra na conta:** a classificação, o assistente e as classificações em lote que o `list_transactions` dispara
 - **Rota pública:** o `/metrics` é a única rota com o decorator `@Public()`, que a libera do guard global do token interno. Ela não expõe dados de usuários
 
 ### Rate limit por usuário
 
-`POST /ai/assistant/ask` e `POST /ai/transactions/classify` chamam o LLM e dividem um mesmo limite por usuário: `AI_RATE_LIMIT_MAX_REQUESTS` requisições (padrão 30) a cada `AI_RATE_LIMIT_WINDOW_SECONDS` segundos (padrão 3600).
+`POST /ai/assistant/ask`, `POST /ai/assistant/ask/stream` e `POST /ai/transactions/classify` chamam o LLM e dividem um mesmo limite por usuário: `AI_RATE_LIMIT_MAX_REQUESTS` requisições (padrão 30) a cada `AI_RATE_LIMIT_WINDOW_SECONDS` segundos (padrão 3600).
 
 - **Acima do limite:** `429` com o header `Retry-After` (segundos até a janela acabar), sem chamar o modelo
 - **Quem é contado:** o usuário do token interno, verificado antes da contagem. Requisições sem token recebem `401` e não contam
@@ -399,6 +401,40 @@ Respostas das rotas de aprovação:
 
 A transação aprovada nasce `PENDING` no financial e é processada pela fila, como qualquer outra: o resultado (inclusive "Saldo insuficiente") aparece em `GET /financial/transactions/:id`.
 
+### Respostas em stream (Server-Sent Events)
+
+`POST /ai/assistant/ask/stream` recebe o mesmo corpo de `POST /ai/assistant/ask` (`question` e, opcionalmente, `conversationId`) e devolve a resposta em `text/event-stream`, conforme o modelo escreve. A rota `/ask` continua igual.
+
+```
+event: tool
+data: {"name":"list_accounts"}
+
+event: text
+data: {"text":"Você tem"}
+
+event: text
+data: {"text":" R$ 1.500,50 na conta corrente."}
+
+event: done
+data: {"conversationId":"1b4e28ba-...","answer":"Você tem R$ 1.500,50 na conta corrente.","sources":[],"proposals":[],"toolsUsed":["list_accounts"]}
+```
+
+| Evento  | Quando                                                                                                   |
+| ------- | -------------------------------------------------------------------------------------------------------- |
+| `tool`  | O assistente vai consultar uma tool. Só o nome sai; os resultados nunca vão para o cliente              |
+| `text`  | Um pedaço da resposta, com as citações já numeradas                                                      |
+| `reset` | O texto recebido até aqui era de uma etapa que acabou chamando tools: o cliente deve descartá-lo         |
+| `done`  | Fim da resposta, com o mesmo corpo de `POST /ai/assistant/ask`. O `answer` dele é a resposta completa    |
+| `error` | Falha depois do início do stream, com `statusCode` e a mesma mensagem genérica das outras rotas         |
+
+- **Só a resposta final sai em pedaços:** as etapas de tools rodam como em `/ask` e só avisam o nome da tool
+- **Citações nunca saem cruas:** uma citação pode chegar do modelo dividida entre dois pedaços. O trecho que ainda pode ser uma citação fica guardado até se completar, então o cliente recebe `[1]`, nunca `[produto-transacoes#...]`. Citações de fontes inventadas são removidas, como em `/ask`
+- **Erros antes do primeiro evento** (`400`, `401`, `404` de conversa alheia e `429`) saem como status HTTP normal, em JSON
+- **Retry e fallback só antes do primeiro pedaço:** depois que o texto começou a chegar, repetir duplicaria a resposta. Uma falha no meio vira um evento `error` (`503` para falha temporária, `502` para permanente, `500` para erro inesperado), sem detalhes do provedor
+- **Cliente desconectou:** a chamada ao modelo é cancelada, e a métrica registra `cancelled`
+- **Memória:** a troca só é gravada depois do `done`. Uma resposta interrompida (erro ou desconexão) não entra na conversa
+- **Gateway:** o proxy repassa os eventos conforme chegam, sem segurar a resposta. Isso foi conferido com o Gemini real atrás de um proxy com a mesma configuração do gateway
+
 ### Citações
 
 O assistente cita os trechos da base que usou. No texto, cada citação aparece como um número entre colchetes (`[1]`, `[2]`), e o campo `sources` da resposta lista o documento e a seção de cada número:
@@ -437,6 +473,7 @@ O assistente cita os trechos da base que usou. No texto, cada citação aparece 
 - O fallback usa outro modelo do mesmo provedor e não protege contra uma indisponibilidade geral do Gemini
 - O rate limit conta requisições, não tokens: uma pergunta que usa várias tools (e várias classificações em lote) custa o mesmo que uma pergunta simples. As métricas de tokens mostram o custo real
 - O timeout cobre só a geração de texto; as chamadas de embeddings (busca na base e ingestão) continuam sem prazo
+- Em stream, o `GEMINI_TIMEOUT_MS` vale para a resposta inteira de cada chamada, não para o intervalo entre pedaços: uma resposta que demore mais que isso é cortada e termina com um evento `error`
 - O `/metrics` do ai-service também é alcançável pelo gateway em `/ai/metrics`, por qualquer usuário autenticado. As métricas não têm dados de usuários, mas mostram os modelos usados e o volume de tokens
 - O token interno vale 2 minutos: uma pergunta que demore mais que isso (por exemplo, com retries do LLM em várias iterações) recebe `401` do financial no meio do loop, e a tool devolve erro ao modelo
 
@@ -859,6 +896,7 @@ Todos os endpoints devem ser acessados via API Gateway.
 | ------ | --------------------------- | -------------------------------------------------------- | ---- |
 | POST   | `/ai/transactions/classify` | Classifica a descrição de uma transação em uma categoria | ✅   |
 | POST   | `/ai/assistant/ask`         | Responde perguntas sobre as finanças do próprio usuário  | ✅   |
+| POST   | `/ai/assistant/ask/stream`  | Mesma pergunta, com a resposta em stream (Server-Sent Events) | ✅   |
 | POST   | `/ai/assistant/proposals/:id/confirm` | Executa uma transação proposta pelo assistente | ✅   |
 | POST   | `/ai/assistant/proposals/:id/reject`  | Recusa uma transação proposta pelo assistente  | ✅   |
 
@@ -1152,7 +1190,7 @@ O projeto possui testes unitários com Jest cobrindo a lógica de negócio dos s
 | `user`       | Criação (novo, CPF/email duplicado, reativação de deletado), validação de CPF (dígitos verificadores, máscara, valores que não são texto), busca por ID com cache (HIT/MISS), autenticação, atualização e remoção (soft delete), token interno nas rotas protegidas (x-user-* ignorados), login só com o token de serviço do auth, falha ao publicar evento no RabbitMQ registrada como erro                                                                                                                                                                                   |
 | `financial`  | Transações (depósito, saque, transferência, saldo insuficiente, gravação como PENDING, FAILED com motivo, job repetido sem movimentar de novo, consulta de status com verificação de dono, rotina que encerra as PENDING antigas como FAILED, com teste de integração no PostgreSQL num fuso à frente de UTC, inclusive com a sessão do PostgreSQL em outro fuso), datas (`createdAt`, `updatedAt`) lidas como o instante gravado com o processo fora de UTC, migration para `timestamptz` recusada numa sessão fora de UTC, contas (criação, conflito de tipo duplicado, busca, desativação), verificação do token interno (chave, algoritmo, emissor, audiência, validade), níveis de log do worker e dos eventos do RabbitMQ (falha de job com nova tentativa como aviso e definitiva como erro, falha de publicação como erro, conta já existente como aviso), e2e subindo a aplicação inteira (métricas, rota protegida recusada sem token interno e liberada com ele)                                                                                                                                                                                                   |
 | `gateway`    | Rate limiting (incremento, TTL, bloqueio em 429, IP da conexão sem confiar no `x-forwarded-for`), rotas públicas vs protegidas, autenticação (token válido/inválido/ausente, serviço indisponível), descarte de headers internos forjados e repasse só do token interno, bloqueio de `/user/authenticate` (inclusive variações de caixa, barras e encoding)                                                                                                                                                                                  |
-| `ai-service` | Structured output (retry e erro), mapeamento Gemini, classificação de erros do provedor, timeout do LLM, retry com backoff, retry das etapas do agente em falhas temporárias do financial, fallback de modelo, verificação de dono, tools financeiras (totais em centavos, gastos vs transferências, gastos por categoria, filtros, truncamento), classificação em lote com categorias guardadas no PostgreSQL, loop do agente (limite de iterações), memória de conversa (histórico limitado, conversa de outro usuário recusada, gravação no PostgreSQL), propostas de transação (só contas do próprio usuário, aprovação de uso único com prazo, duas aprovações simultâneas no PostgreSQL, sem retry na criação), métricas do LLM por modelo e resultado (tokens, latência, erros), rate limit por usuário (contagem atômica e janelas no PostgreSQL), e2e com guard, validação e erros 401/400/404/409/429/502/503, `/metrics` público com as outras rotas protegidas, token interno no guard e repasse ao financial |
+| `ai-service` | Structured output (retry e erro), mapeamento Gemini, classificação de erros do provedor, timeout do LLM, retry com backoff, retry das etapas do agente em falhas temporárias do financial, fallback de modelo, verificação de dono, tools financeiras (totais em centavos, gastos vs transferências, gastos por categoria, filtros, truncamento), classificação em lote com categorias guardadas no PostgreSQL, loop do agente (limite de iterações), memória de conversa (histórico limitado, conversa de outro usuário recusada, gravação no PostgreSQL), propostas de transação (só contas do próprio usuário, aprovação de uso único com prazo, duas aprovações simultâneas no PostgreSQL, sem retry na criação), métricas do LLM por modelo e resultado (tokens, latência, erros), rate limit por usuário (contagem atômica e janelas no PostgreSQL), streaming (retry e fallback só antes do primeiro pedaço, citações divididas entre pedaços, `reset`, cancelamento quando o cliente desconecta, troca gravada só no fim), e2e com guard, validação e erros 401/400/404/409/429/502/503, `/metrics` público com as outras rotas protegidas, token interno no guard e repasse ao financial |
 
 No ai-service, os testes foram escritos antes da implementação (test-first), e os testes e2e sobem a aplicação inteira trocando o LLM e o financial-service por fakes. Por isso o CI não precisa de chave de API nem gasta cota do provedor. Tempo e aleatoriedade (relógio, espera do retry e jitter) são injetados, então os testes de retry rodam sem esperas reais.
 
