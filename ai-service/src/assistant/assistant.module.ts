@@ -6,6 +6,7 @@ import { FinancialModule } from '../financial/financial.module';
 import { KnowledgeSearchService } from '../knowledge/application/knowledge-search.service';
 import { KnowledgeModule } from '../knowledge/knowledge.module';
 import { LlmModule } from '../llm/llm.module';
+import { RateLimitModule } from '../rate-limit/rate-limit.module';
 import { DatabaseModule } from '../shared/database/database.module';
 import { PG_POOL } from '../shared/database/pg-pool.provider';
 import { CLOCK } from '../shared/clock';
@@ -35,6 +36,7 @@ const systemClock: Clock = () => new Date();
 @Module({
   imports: [
     LlmModule,
+    RateLimitModule,
     FinancialModule,
     KnowledgeModule,
     TransactionsModule,

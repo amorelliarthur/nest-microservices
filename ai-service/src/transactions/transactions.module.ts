@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { LlmModule } from '../llm/llm.module';
+import { RateLimitModule } from '../rate-limit/rate-limit.module';
 import { DatabaseModule } from '../shared/database/database.module';
 import { PG_POOL } from '../shared/database/pg-pool.provider';
 import { ClassifyTransactionUseCase } from './application/classify-transaction.use-case';
@@ -11,7 +12,7 @@ import { PgTransactionCategoryRepository } from './infra/pg-transaction-category
 import { TransactionsController } from './presentation/transactions.controller';
 
 @Module({
-  imports: [LlmModule, DatabaseModule],
+  imports: [LlmModule, DatabaseModule, RateLimitModule],
   controllers: [TransactionsController],
   providers: [
     ClassifyTransactionUseCase,
