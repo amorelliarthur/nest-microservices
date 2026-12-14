@@ -5,6 +5,8 @@ import type {
   GenerateResult,
   LlmProvider,
 } from '../domain/llm-provider.port';
+import { collectStream } from '../testing/collect-stream';
+import { FakeLlmProvider } from '../testing/fake-llm.provider';
 import { createLlmMetrics } from './llm-metrics';
 import { MeteredLlmProvider } from './metered-llm.provider';
 
@@ -168,5 +170,90 @@ describe('MeteredLlmProvider', () => {
         outcome: 'success',
       }),
     ).toBe(1);
+  });
+
+  describe('stream', () => {
+    it('counts a complete stream and the tokens of its final result', async () => {
+      const { registry, provider } = makeSut(providerThat(result));
+
+      await collectStream(provider.stream(request));
+
+      expect(
+        await valueOf(registry, 'ai_llm_requests_total', {
+          provider: 'gemini:model-a',
+          outcome: 'success',
+        }),
+      ).toBe(1);
+      expect(
+        await valueOf(registry, 'ai_llm_tokens_total', {
+          provider: 'gemini:model-a',
+          type: 'output',
+        }),
+      ).toBe(30);
+    });
+
+    it('counts a stream that fails in the middle by outcome', async () => {
+      const { registry, provider } = makeSut(
+        new FakeLlmProvider(
+          [
+            {
+              chunks: ['Olá'],
+              error: new LlmProviderError('overloaded', true, 503),
+            },
+          ],
+          'gemini:model-a',
+        ),
+      );
+
+      await expect(collectStream(provider.stream(request))).rejects.toThrow();
+
+      expect(
+        await valueOf(registry, 'ai_llm_requests_total', {
+          provider: 'gemini:model-a',
+          outcome: 'retryable_error',
+        }),
+      ).toBe(1);
+    });
+
+    it('counts a stream the consumer stopped reading as cancelled', async () => {
+      const { registry, provider } = makeSut(
+        new FakeLlmProvider([{ chunks: ['Olá', ' mundo'] }], 'gemini:model-a'),
+      );
+
+      for await (const event of provider.stream(request)) {
+        if (event.type === 'text') break;
+      }
+
+      expect(
+        await valueOf(registry, 'ai_llm_requests_total', {
+          provider: 'gemini:model-a',
+          outcome: 'cancelled',
+        }),
+      ).toBe(1);
+    });
+
+    it('counts a stream aborted by the caller as cancelled, not as a failure', async () => {
+      const controller = new AbortController();
+      const { registry, provider } = makeSut(
+        new FakeLlmProvider([{ chunks: ['Olá', ' mundo'] }], 'gemini:model-a'),
+      );
+
+      const consume = async () => {
+        for await (const event of provider.stream({
+          ...request,
+          signal: controller.signal,
+        })) {
+          if (event.type === 'text') controller.abort();
+        }
+      };
+
+      await expect(consume()).rejects.toThrow();
+      expect(
+        await valueOf(registry, 'ai_llm_requests_total', {
+          provider: 'gemini:model-a',
+          outcome: 'cancelled',
+        }),
+      ).toBe(1);
+    });
   });
 });

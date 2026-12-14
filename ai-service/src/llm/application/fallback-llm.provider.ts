@@ -6,6 +6,8 @@ import type {
   LlmProvider,
   LlmStreamEvent,
 } from '../domain/llm-provider.port';
+import { resumeStream, startStream, wasCancelled } from './started-stream';
+import type { StartedStream } from './started-stream';
 
 export class FallbackLlmProvider implements LlmProvider {
   readonly name: string;
@@ -36,7 +38,26 @@ export class FallbackLlmProvider implements LlmProvider {
     }
   }
 
-  stream(request: GenerateRequest): AsyncIterable<LlmStreamEvent> {
-    return this.providers[0].stream(request);
+  // Troca de modelo só antes do primeiro evento: depois, o texto já chegou ao cliente
+  async *stream(request: GenerateRequest): AsyncIterable<LlmStreamEvent> {
+    let started: StartedStream | undefined;
+    for (let index = 0; !started; index++) {
+      const provider = this.providers[index];
+      try {
+        started = await startStream(provider, request);
+      } catch (error) {
+        const retryable =
+          error instanceof LlmProviderError &&
+          error.retryable &&
+          !wasCancelled(request);
+        const next = this.providers.at(index + 1);
+        if (!retryable || !next) throw error;
+
+        this.logger.warn(
+          `${provider.name} unavailable, falling back to ${next.name}: ${error.message}`,
+        );
+      }
+    }
+    yield* resumeStream(started);
   }
 }
