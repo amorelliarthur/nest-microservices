@@ -6,23 +6,30 @@ import {
   Logger,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import type { ErrorResponse } from '../../shared/error-response';
 import { AgentLoopLimitError } from '../domain/agent-loop-limit.error';
+
+export const agentLoopLimitErrorResponse = (
+  exception: AgentLoopLimitError,
+  logger: Logger,
+): ErrorResponse => {
+  logger.warn(exception.message);
+  return {
+    statusCode: HttpStatus.BAD_GATEWAY,
+    message: 'The assistant could not complete the answer. Please try again.',
+  };
+};
 
 @Catch(AgentLoopLimitError)
 export class AgentLoopLimitExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(AgentLoopLimitExceptionFilter.name);
 
   catch(exception: AgentLoopLimitError, host: ArgumentsHost) {
-    this.logger.warn(exception.message);
-
+    const body = agentLoopLimitErrorResponse(exception, this.logger);
     host
       .switchToHttp()
       .getResponse<Response>()
-      .status(HttpStatus.BAD_GATEWAY)
-      .json({
-        statusCode: HttpStatus.BAD_GATEWAY,
-        message:
-          'The assistant could not complete the answer. Please try again.',
-      });
+      .status(body.statusCode)
+      .json(body);
   }
 }

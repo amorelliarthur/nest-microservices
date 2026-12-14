@@ -1,45 +1,27 @@
 import { HttpStatus, Logger } from '@nestjs/common';
 import { LlmProviderError } from '../../llm/domain/llm-provider.error';
 import { StructuredOutputError } from '../../llm/domain/structured-output.error';
+import { llmProviderErrorResponse } from '../../llm/presentation/llm-provider-exception.filter';
+import { structuredOutputErrorResponse } from '../../llm/presentation/structured-output-exception.filter';
+import type { ErrorResponse } from '../../shared/error-response';
 import { AgentLoopLimitError } from '../domain/agent-loop-limit.error';
-
-export interface StreamError {
-  statusCode: number;
-  message: string;
-}
+import { agentLoopLimitErrorResponse } from './agent-loop-limit-exception.filter';
 
 // Depois que o stream começa, o status HTTP já foi enviado (200): a falha vira um evento
-// "error", com o mesmo status e a mesma mensagem genérica que os filtros usam em POST /assistant/ask.
-// Os detalhes ficam só no log
-export const toStreamError = (error: unknown, logger: Logger): StreamError => {
+// "error", com o mesmo status e a mesma mensagem genérica dos filtros de POST /assistant/ask,
+// porque usa os mesmos mapeamentos. Os detalhes ficam só no log
+export const toStreamError = (
+  error: unknown,
+  logger: Logger,
+): ErrorResponse => {
   if (error instanceof LlmProviderError) {
-    if (error.retryable) {
-      logger.warn(error.message);
-      return {
-        statusCode: HttpStatus.SERVICE_UNAVAILABLE,
-        message:
-          'The AI service is temporarily unavailable. Please try again shortly.',
-      };
-    }
-    logger.error(error.message);
-    return {
-      statusCode: HttpStatus.BAD_GATEWAY,
-      message: 'The AI service could not process the request.',
-    };
+    return llmProviderErrorResponse(error, logger);
   }
   if (error instanceof StructuredOutputError) {
-    logger.warn(error.message);
-    return {
-      statusCode: HttpStatus.BAD_GATEWAY,
-      message: 'The AI model returned an invalid response. Please try again.',
-    };
+    return structuredOutputErrorResponse(error, logger);
   }
   if (error instanceof AgentLoopLimitError) {
-    logger.warn(error.message);
-    return {
-      statusCode: HttpStatus.BAD_GATEWAY,
-      message: 'The assistant could not complete the answer. Please try again.',
-    };
+    return agentLoopLimitErrorResponse(error, logger);
   }
   logger.error(
     'Unexpected error while streaming the answer',
