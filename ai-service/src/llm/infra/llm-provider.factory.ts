@@ -1,11 +1,14 @@
 import { GoogleGenAI } from '@google/genai';
 import type { ConfigService } from '@nestjs/config';
+import type { Registry } from 'prom-client';
 import { z } from 'zod';
 import { sleep } from '../../shared/sleep';
 import { FallbackLlmProvider } from '../application/fallback-llm.provider';
 import { RetryingLlmProvider } from '../application/retrying-llm.provider';
 import type { LlmProvider } from '../domain/llm-provider.port';
 import { GeminiProvider } from './gemini.provider';
+import { createLlmMetrics } from './llm-metrics';
+import { MeteredLlmProvider } from './metered-llm.provider';
 
 // 3 tentativas x 2 modelos x 20s cabem nos 2 minutos do token interno
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -24,7 +27,10 @@ const readTimeout = (config: ConfigService): number => {
 };
 
 // Monta a cadeia de providers a partir da configuração
-export const createLlmProvider = (config: ConfigService): LlmProvider => {
+export const createLlmProvider = (
+  config: ConfigService,
+  registry: Registry,
+): LlmProvider => {
   const timeoutMs = readTimeout(config);
   const client = new GoogleGenAI({
     apiKey: config.getOrThrow<string>('GEMINI_API_KEY'),
@@ -34,12 +40,18 @@ export const createLlmProvider = (config: ConfigService): LlmProvider => {
     config.get<string>('GEMINI_FALLBACK_MODEL'),
   ].filter((model): model is string => Boolean(model));
 
-  // Cada modelo tem seu próprio retry; o fallback só entra quando as tentativas se esgotam
+  const metrics = createLlmMetrics(registry);
+
+  // Cada modelo tem seu próprio retry; o fallback só entra quando as tentativas se esgotam.
+  // As métricas ficam dentro do retry, então cada tentativa é medida
   return new FallbackLlmProvider(
     models.map(
       (model) =>
         new RetryingLlmProvider(
-          new GeminiProvider(client, model, timeoutMs),
+          new MeteredLlmProvider(
+            new GeminiProvider(client, model, timeoutMs),
+            metrics,
+          ),
           sleep,
         ),
     ),
