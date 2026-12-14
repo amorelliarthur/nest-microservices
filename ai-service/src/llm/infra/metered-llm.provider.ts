@@ -3,6 +3,7 @@ import type {
   GenerateRequest,
   GenerateResult,
   LlmProvider,
+  LlmStreamEvent,
 } from '../domain/llm-provider.port';
 import type { LlmCallOutcome, LlmMetrics } from './llm-metrics';
 
@@ -49,5 +50,9 @@ export class MeteredLlmProvider implements LlmProvider {
     const labels = { provider: this.name, outcome };
     this.metrics.requests.inc(labels);
     this.metrics.duration.observe(labels, (this.now() - startedAt) / 1000);
+  }
+
+  stream(request: GenerateRequest): AsyncIterable<LlmStreamEvent> {
+    return this.inner.stream(request);
   }
 }

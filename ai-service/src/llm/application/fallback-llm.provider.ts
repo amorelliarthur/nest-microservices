@@ -4,6 +4,7 @@ import type {
   GenerateRequest,
   GenerateResult,
   LlmProvider,
+  LlmStreamEvent,
 } from '../domain/llm-provider.port';
 
 export class FallbackLlmProvider implements LlmProvider {
@@ -33,5 +34,9 @@ export class FallbackLlmProvider implements LlmProvider {
         );
       }
     }
+  }
+
+  stream(request: GenerateRequest): AsyncIterable<LlmStreamEvent> {
+    return this.providers[0].stream(request);
   }
 }

@@ -29,6 +29,8 @@ export interface GenerateRequest {
   messages: LlmMessage[];
   tools?: ToolDefinition[];
   maxTokens?: number;
+  // Cancela a chamada (ex.: o cliente do stream desconectou)
+  signal?: AbortSignal;
 }
 
 export interface GenerateResult {
@@ -38,9 +40,14 @@ export interface GenerateResult {
   usage: { inputTokens: number; outputTokens: number };
 }
 
+// Pedaços de texto conforme chegam; o último evento é sempre o resultado completo
+export type LlmStreamEvent =
+  { type: 'text'; text: string } | { type: 'done'; result: GenerateResult };
+
 export interface LlmProvider {
   readonly name: string;
   generate(request: GenerateRequest): Promise<GenerateResult>;
+  stream(request: GenerateRequest): AsyncIterable<LlmStreamEvent>;
 }
 
 export const LLM_PROVIDER = Symbol('LLM_PROVIDER');

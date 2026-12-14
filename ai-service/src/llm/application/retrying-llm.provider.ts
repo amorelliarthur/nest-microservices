@@ -3,6 +3,7 @@ import type {
   GenerateRequest,
   GenerateResult,
   LlmProvider,
+  LlmStreamEvent,
 } from '../domain/llm-provider.port';
 import type { Sleep } from '../../shared/sleep';
 import { retryWithBackoff } from './retry-with-backoff';
@@ -31,5 +32,9 @@ export class RetryingLlmProvider implements LlmProvider {
       logger: this.logger,
       label: 'LLM call',
     });
+  }
+
+  stream(request: GenerateRequest): AsyncIterable<LlmStreamEvent> {
+    return this.inner.stream(request);
   }
 }

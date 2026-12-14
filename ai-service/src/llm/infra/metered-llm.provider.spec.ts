@@ -28,6 +28,11 @@ const providerThat = (
     outcome instanceof Error
       ? Promise.reject(outcome)
       : Promise.resolve(outcome),
+  // eslint-disable-next-line @typescript-eslint/require-await
+  stream: async function* () {
+    if (outcome instanceof Error) throw outcome;
+    yield { type: 'done', result: outcome };
+  },
 });
 
 // Relógio falso: cada leitura avança 250ms, então toda chamada dura 0,25s
@@ -56,7 +61,10 @@ const valueOf = async (
 ) => {
   // Histogramas usam o nome base; _sum, _count e _bucket ficam em metricName de cada valor
   const samples = (await registry.getMetricsAsJSON()).flatMap((m) =>
-    m.values.map((v) => ({ ...v, name: v.metricName ?? m.name })),
+    m.values.map((v) => ({
+      ...v,
+      name: (v as { metricName?: string }).metricName ?? m.name,
+    })),
   );
   const sample = samples.find(
     (v) =>
