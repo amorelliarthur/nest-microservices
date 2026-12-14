@@ -47,7 +47,8 @@ export class FakeLlmProvider implements LlmProvider {
         throw new DOMException('This operation was aborted', 'AbortError');
       }
       yield { type: 'text', text };
-      await Promise.resolve();
+      // Como um stream real, cede a vez ao I/O entre os pedaços (ex.: o cliente desconectar)
+      await new Promise((resolve) => setImmediate(resolve));
     }
     if (typeof reply !== 'string' && 'chunks' in reply && reply.error) {
       throw reply.error;
