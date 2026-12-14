@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
 import { AssistantModule } from './assistant/assistant.module';
+import { MetricsModule } from './metrics/metrics.module';
 import { InternalAuthModule } from './shared/auth/internal-auth.module';
 import { UserContextGuard } from './shared/auth/user-context.guard';
 import { TransactionsModule } from './transactions/transactions.module';
@@ -10,6 +11,7 @@ import { TransactionsModule } from './transactions/transactions.module';
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
     InternalAuthModule,
+    MetricsModule,
     TransactionsModule,
     AssistantModule,
   ],
