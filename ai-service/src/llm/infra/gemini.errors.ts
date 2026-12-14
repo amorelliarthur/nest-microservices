@@ -21,6 +21,11 @@ export const toLlmProviderError = (error: unknown): unknown => {
     );
   }
 
+  // Timeout: o abortSignal estourou e o SDK rejeita com DOMException "AbortError"
+  if (error instanceof DOMException && error.name === 'AbortError') {
+    return new LlmProviderError('Gemini request timed out', true);
+  }
+
   // Qualquer outro erro é bug: devolve sem converter
   return error;
 };

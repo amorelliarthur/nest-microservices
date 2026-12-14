@@ -33,6 +33,20 @@ describe('toLlmProviderError', () => {
     expect(error).toMatchObject({ retryable: true });
   });
 
+  it('marks an aborted request (timeout) as retryable', () => {
+    // Formato confirmado com o SDK: um abort por timeout rejeita com DOMException "AbortError"
+    const error = toLlmProviderError(
+      new DOMException('This operation was aborted', 'AbortError'),
+    );
+
+    expect(error).toBeInstanceOf(LlmProviderError);
+    expect(error).toMatchObject({
+      retryable: true,
+      status: undefined,
+      message: expect.stringContaining('timed out') as string,
+    });
+  });
+
   it('returns unknown errors unchanged so bugs are not hidden', () => {
     const bug = new RangeError('boom');
 

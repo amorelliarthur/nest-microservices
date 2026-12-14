@@ -18,4 +18,23 @@ describe('createLlmProvider', () => {
 
     expect(provider.name).toBe('gemini:model-a -> gemini:model-b');
   });
+
+  it('accepts a valid GEMINI_TIMEOUT_MS', () => {
+    expect(() =>
+      createLlmProvider(
+        config({ GEMINI_MODEL: 'model-a', GEMINI_TIMEOUT_MS: '15000' }),
+      ),
+    ).not.toThrow();
+  });
+
+  it.each(['0', '-1', '1.5', 'abc'])(
+    'refuses to start with GEMINI_TIMEOUT_MS "%s"',
+    (value) => {
+      expect(() =>
+        createLlmProvider(
+          config({ GEMINI_MODEL: 'model-a', GEMINI_TIMEOUT_MS: value }),
+        ),
+      ).toThrow(/Invalid GEMINI_TIMEOUT_MS/);
+    },
+  );
 });

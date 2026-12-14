@@ -17,6 +17,7 @@ export class GeminiProvider implements LlmProvider {
   constructor(
     private readonly client: GoogleGenAI,
     private readonly model: string,
+    private readonly timeoutMs: number,
   ) {
     this.name = `gemini:${model}`;
   }
@@ -30,6 +31,8 @@ export class GeminiProvider implements LlmProvider {
         config: {
           systemInstruction: request.system,
           maxOutputTokens: request.maxTokens ?? 1024,
+          // Um signal novo por chamada: o prazo vale para cada tentativa, não para o retry inteiro
+          abortSignal: AbortSignal.timeout(this.timeoutMs),
           ...(request.tools?.length
             ? { tools: toGeminiTools(request.tools) }
             : {}),

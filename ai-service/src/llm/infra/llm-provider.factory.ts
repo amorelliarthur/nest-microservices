@@ -1,13 +1,31 @@
 import { GoogleGenAI } from '@google/genai';
 import type { ConfigService } from '@nestjs/config';
+import { z } from 'zod';
 import { sleep } from '../../shared/sleep';
 import { FallbackLlmProvider } from '../application/fallback-llm.provider';
 import { RetryingLlmProvider } from '../application/retrying-llm.provider';
 import type { LlmProvider } from '../domain/llm-provider.port';
 import { GeminiProvider } from './gemini.provider';
 
+// 3 tentativas x 2 modelos x 20s cabem nos 2 minutos do token interno
+const DEFAULT_TIMEOUT_MS = 20_000;
+const timeoutSchema = z.coerce.number().int().positive();
+
+// Fail fast: configuração inválida impede o serviço de subir, com mensagem clara
+const readTimeout = (config: ConfigService): number => {
+  const raw = config.get<string>('GEMINI_TIMEOUT_MS');
+  const timeout = timeoutSchema.safeParse(raw ?? DEFAULT_TIMEOUT_MS);
+  if (!timeout.success) {
+    throw new Error(
+      `Invalid GEMINI_TIMEOUT_MS "${raw}": expected a positive integer in milliseconds`,
+    );
+  }
+  return timeout.data;
+};
+
 // Monta a cadeia de providers a partir da configuração
 export const createLlmProvider = (config: ConfigService): LlmProvider => {
+  const timeoutMs = readTimeout(config);
   const client = new GoogleGenAI({
     apiKey: config.getOrThrow<string>('GEMINI_API_KEY'),
   });
@@ -20,7 +38,10 @@ export const createLlmProvider = (config: ConfigService): LlmProvider => {
   return new FallbackLlmProvider(
     models.map(
       (model) =>
-        new RetryingLlmProvider(new GeminiProvider(client, model), sleep),
+        new RetryingLlmProvider(
+          new GeminiProvider(client, model, timeoutMs),
+          sleep,
+        ),
     ),
   );
 };
