@@ -1,6 +1,7 @@
 import { LlmProviderError } from '../domain/llm-provider.error';
 import type { GenerateRequest } from '../domain/llm-provider.port';
 import { FakeLlmProvider } from '../testing/fake-llm.provider';
+import { collectStream, streamedText } from '../testing/collect-stream';
 import type { FakeReply } from '../testing/fake-llm.provider';
 import { RetryingLlmProvider } from './retrying-llm.provider';
 
@@ -90,5 +91,55 @@ describe('RetryingLlmProvider', () => {
     await provider.generate(request);
 
     expect(delays).toEqual([750]);
+  });
+
+  describe('stream', () => {
+    it('retries a stream that fails before the first event', async () => {
+      const { inner, delays, provider } = makeSut([
+        overloaded(),
+        { chunks: ['Olá', ' mundo'] },
+      ]);
+
+      const events = await collectStream(provider.stream(request));
+
+      expect(streamedText(events)).toBe('Olá mundo');
+      expect(events.at(-1)).toMatchObject({
+        type: 'done',
+        result: { text: 'Olá mundo' },
+      });
+      expect(inner.requests).toHaveLength(2);
+      expect(delays).toEqual([500]);
+    });
+
+    it('does not retry once text was delivered, so the answer is never duplicated', async () => {
+      const { inner, provider } = makeSut([
+        { chunks: ['Olá'], error: overloaded() },
+        'never used',
+      ]);
+      const received: string[] = [];
+
+      const consume = async () => {
+        for await (const event of provider.stream(request)) {
+          if (event.type === 'text') received.push(event.text);
+        }
+      };
+
+      await expect(consume()).rejects.toMatchObject({ retryable: true });
+      expect(received).toEqual(['Olá']);
+      expect(inner.requests).toHaveLength(1);
+    });
+
+    it('does not retry when the caller cancelled the request', async () => {
+      const controller = new AbortController();
+      controller.abort();
+      const { inner, provider } = makeSut([overloaded(), 'never used']);
+
+      await expect(
+        collectStream(
+          provider.stream({ ...request, signal: controller.signal }),
+        ),
+      ).rejects.toMatchObject({ retryable: true });
+      expect(inner.requests).toHaveLength(1);
+    });
   });
 });

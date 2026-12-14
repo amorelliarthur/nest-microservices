@@ -3,6 +3,7 @@ import type {
   GenerateRequest,
   GenerateResult,
   LlmProvider,
+  LlmStreamEvent,
 } from '../domain/llm-provider.port';
 import type { LlmCallOutcome, LlmMetrics } from './llm-metrics';
 
@@ -30,14 +31,7 @@ export class MeteredLlmProvider implements LlmProvider {
     try {
       const result = await this.inner.generate(request);
       this.record('success', startedAt);
-      this.metrics.tokens.inc(
-        { provider: this.name, type: 'input' },
-        result.usage.inputTokens,
-      );
-      this.metrics.tokens.inc(
-        { provider: this.name, type: 'output' },
-        result.usage.outputTokens,
-      );
+      this.countTokens(result);
       return result;
     } catch (error) {
       this.record(outcomeOf(error), startedAt);
@@ -45,9 +39,41 @@ export class MeteredLlmProvider implements LlmProvider {
     }
   }
 
+  private countTokens(result: GenerateResult): void {
+    this.metrics.tokens.inc(
+      { provider: this.name, type: 'input' },
+      result.usage.inputTokens,
+    );
+    this.metrics.tokens.inc(
+      { provider: this.name, type: 'output' },
+      result.usage.outputTokens,
+    );
+  }
+
   private record(outcome: LlmCallOutcome, startedAt: number): void {
     const labels = { provider: this.name, outcome };
     this.metrics.requests.inc(labels);
     this.metrics.duration.observe(labels, (this.now() - startedAt) / 1000);
+  }
+
+  // Mede o stream inteiro, da abertura ao último evento
+  async *stream(request: GenerateRequest): AsyncIterable<LlmStreamEvent> {
+    const startedAt = this.now();
+    let outcome: LlmCallOutcome = 'cancelled';
+    try {
+      for await (const event of this.inner.stream(request)) {
+        if (event.type === 'done') {
+          outcome = 'success';
+          this.countTokens(event.result);
+        }
+        yield event;
+      }
+    } catch (error) {
+      outcome = request.signal?.aborted ? 'cancelled' : outcomeOf(error);
+      throw error;
+    } finally {
+      // Sem "done" nem erro: o consumidor parou de ler antes do fim
+      this.record(outcome, startedAt);
+    }
   }
 }

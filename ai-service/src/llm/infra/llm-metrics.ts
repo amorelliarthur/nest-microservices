@@ -2,7 +2,12 @@ import { Counter, Histogram } from 'prom-client';
 import type { Registry } from 'prom-client';
 
 export type LlmCallOutcome =
-  'success' | 'retryable_error' | 'permanent_error' | 'unexpected_error';
+  | 'success'
+  | 'retryable_error'
+  | 'permanent_error'
+  | 'unexpected_error'
+  // Stream interrompido por quem chamou (cliente desconectou ou parou de ler)
+  | 'cancelled';
 
 export interface LlmMetrics {
   requests: Counter<'provider' | 'outcome'>;

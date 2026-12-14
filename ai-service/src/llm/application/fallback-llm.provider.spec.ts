@@ -1,6 +1,7 @@
 import { LlmProviderError } from '../domain/llm-provider.error';
 import type { GenerateRequest } from '../domain/llm-provider.port';
 import { FakeLlmProvider } from '../testing/fake-llm.provider';
+import { collectStream, streamedText } from '../testing/collect-stream';
 import type { FakeReply } from '../testing/fake-llm.provider';
 import { FallbackLlmProvider } from './fallback-llm.provider';
 
@@ -91,5 +92,54 @@ describe('FallbackLlmProvider', () => {
 
   it('requires at least one provider', () => {
     expect(() => new FallbackLlmProvider([])).toThrow();
+  });
+
+  describe('stream', () => {
+    const overloaded = () => new LlmProviderError('overloaded', true, 503);
+
+    it('falls back when the primary fails before the first event', async () => {
+      const { provider } = makeSut([overloaded()], [{ chunks: ['reserva'] }]);
+
+      const events = await collectStream(provider.stream(request));
+
+      expect(streamedText(events)).toBe('reserva');
+    });
+
+    it('does not fall back once text was delivered', async () => {
+      const { secondary, provider } = makeSut(
+        [{ chunks: ['Olá'], error: overloaded() }],
+        ['never used'],
+      );
+
+      await expect(
+        collectStream(provider.stream(request)),
+      ).rejects.toMatchObject({ retryable: true });
+      expect(secondary.requests).toHaveLength(0);
+    });
+
+    it('does not fall back on a permanent failure', async () => {
+      const { secondary, provider } = makeSut(
+        [new LlmProviderError('invalid model', false, 404)],
+        ['never used'],
+      );
+
+      await expect(
+        collectStream(provider.stream(request)),
+      ).rejects.toMatchObject({ retryable: false });
+      expect(secondary.requests).toHaveLength(0);
+    });
+
+    it('does not fall back when the caller cancelled the request', async () => {
+      const controller = new AbortController();
+      controller.abort();
+      const { secondary, provider } = makeSut([overloaded()], ['never used']);
+
+      await expect(
+        collectStream(
+          provider.stream({ ...request, signal: controller.signal }),
+        ),
+      ).rejects.toBeInstanceOf(LlmProviderError);
+      expect(secondary.requests).toHaveLength(0);
+    });
   });
 });
