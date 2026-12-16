@@ -1,9 +1,9 @@
-import { ConfigService } from '@nestjs/config';
 import { Registry } from 'prom-client';
+import { testConfig } from '../../shared/config/testing/test-config';
 import { createLlmProvider } from './llm-provider.factory';
 
 const config = (env: Record<string, string>) =>
-  new ConfigService({ GEMINI_API_KEY: 'test-key', ...env });
+  testConfig({ GEMINI_API_KEY: 'test-key', ...env });
 
 describe('createLlmProvider', () => {
   it('uses only the primary model when no fallback is configured', () => {
@@ -32,18 +32,6 @@ describe('createLlmProvider', () => {
       ),
     ).not.toThrow();
   });
-
-  it.each(['0', '-1', '1.5', 'abc'])(
-    'refuses to start with GEMINI_TIMEOUT_MS "%s"',
-    (value) => {
-      expect(() =>
-        createLlmProvider(
-          config({ GEMINI_MODEL: 'model-a', GEMINI_TIMEOUT_MS: value }),
-          new Registry(),
-        ),
-      ).toThrow(/Invalid GEMINI_TIMEOUT_MS/);
-    },
-  );
 
   it('registers the LLM metrics in the given registry', async () => {
     const registry = new Registry();

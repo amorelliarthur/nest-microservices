@@ -1,7 +1,7 @@
-import { ConfigService } from '@nestjs/config';
+import { testConfig } from '../../shared/config/testing/test-config';
 import { readRateLimitConfig } from './rate-limit.config';
 
-const config = (env: Record<string, string>) => new ConfigService(env);
+const config = testConfig;
 
 describe('readRateLimitConfig', () => {
   it('defaults to 30 requests per hour', () => {
@@ -20,16 +20,5 @@ describe('readRateLimitConfig', () => {
         }),
       ),
     ).toEqual({ maxRequests: 5, windowSeconds: 60 });
-  });
-
-  it.each([
-    ['AI_RATE_LIMIT_MAX_REQUESTS', '0'],
-    ['AI_RATE_LIMIT_MAX_REQUESTS', 'abc'],
-    ['AI_RATE_LIMIT_WINDOW_SECONDS', '-1'],
-    ['AI_RATE_LIMIT_WINDOW_SECONDS', '1.5'],
-  ])('refuses to start with %s "%s"', (name, value) => {
-    expect(() => readRateLimitConfig(config({ [name]: value }))).toThrow(
-      new RegExp(`Invalid ${name}`),
-    );
   });
 });

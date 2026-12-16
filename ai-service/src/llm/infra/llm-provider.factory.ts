@@ -1,7 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 import type { ConfigService } from '@nestjs/config';
 import type { Registry } from 'prom-client';
-import { z } from 'zod';
+import type { Env } from '../../shared/config/env.schema';
 import { sleep } from '../../shared/sleep';
 import { FallbackLlmProvider } from '../application/fallback-llm.provider';
 import { RetryingLlmProvider } from '../application/retrying-llm.provider';
@@ -10,29 +10,12 @@ import { GeminiProvider } from './gemini.provider';
 import { createLlmMetrics } from './llm-metrics';
 import { MeteredLlmProvider } from './metered-llm.provider';
 
-// Sem um prazo, o SDK espera até 10 minutos. No pior caso (3 tentativas x 2 modelos x 20s),
-// uma chamada leva cerca de 2 minutos, mais as esperas do retry
-const DEFAULT_TIMEOUT_MS = 20_000;
-const timeoutSchema = z.coerce.number().int().positive();
-
-// Fail fast: configuração inválida impede o serviço de subir, com mensagem clara
-const readTimeout = (config: ConfigService): number => {
-  const raw = config.get<string>('GEMINI_TIMEOUT_MS');
-  const timeout = timeoutSchema.safeParse(raw ?? DEFAULT_TIMEOUT_MS);
-  if (!timeout.success) {
-    throw new Error(
-      `Invalid GEMINI_TIMEOUT_MS "${raw}": expected a positive integer in milliseconds`,
-    );
-  }
-  return timeout.data;
-};
-
 // Monta a cadeia de providers a partir da configuração
 export const createLlmProvider = (
-  config: ConfigService,
+  config: ConfigService<Env, true>,
   registry: Registry,
 ): LlmProvider => {
-  const timeoutMs = readTimeout(config);
+  const timeoutMs = config.get('GEMINI_TIMEOUT_MS', { infer: true });
   const client = new GoogleGenAI({
     apiKey: config.getOrThrow<string>('GEMINI_API_KEY'),
   });
