@@ -6,6 +6,7 @@ import type { ToolRetry } from './financial-tools';
 import { defineTool } from './tool';
 import type { Tool } from './tool';
 import { ToolError } from './tool.error';
+import { localDateTime } from '../../../shared/zoned-date';
 
 // Prazo para o usuário aprovar: depois disso, a proposta não pode mais ser executada
 export const PROPOSAL_TTL_SECONDS = 600;
@@ -53,6 +54,8 @@ export const createProposalTools = (
   financialData: FinancialDataService,
   proposals: TransactionProposalRepository,
   retry: ToolRetry,
+  // The model reads dates in the local time of the users
+  timeZone: string,
 ): Tool[] => [
   defineTool({
     name: 'propose_transaction',
@@ -96,7 +99,7 @@ export const createProposalTools = (
         accountId: proposal.accountId,
         targetAccountId: proposal.targetAccountId,
         description: proposal.description,
-        expiresAt: proposal.expiresAt.toISOString(),
+        expiresAt: localDateTime(proposal.expiresAt, timeZone),
       };
     },
   }),

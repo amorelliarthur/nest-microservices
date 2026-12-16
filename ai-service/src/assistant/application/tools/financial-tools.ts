@@ -1,5 +1,10 @@
 import { Logger } from '@nestjs/common';
 import { z } from 'zod';
+import {
+  endOfLocalDay,
+  localDate,
+  startOfLocalDay,
+} from '../../../shared/zoned-date';
 import type { FinancialDataService } from '../../../financial/application/financial-data.service';
 import { AccountNotFoundError } from '../../../financial/domain/account-not-found.error';
 import { FinancialServiceError } from '../../../financial/domain/financial-service.error';
@@ -114,6 +119,25 @@ const totalsByCategory = (
     }));
 };
 
+// Um dia que não existe no fuso (pulado ao mudar de lado da linha de data) volta ao modelo como erro
+const localPeriod = (
+  from: string | undefined,
+  to: string | undefined,
+  timeZone: string,
+) => {
+  try {
+    return {
+      from: from ? startOfLocalDay(from, timeZone) : undefined,
+      to: to ? endOfLocalDay(to, timeZone) : undefined,
+    };
+  } catch (error) {
+    if (error instanceof RangeError) {
+      throw new ToolError(`Invalid period: ${error.message}`);
+    }
+    throw error;
+  }
+};
+
 const accountIdField = z
   .string()
   .min(1)
@@ -123,6 +147,8 @@ export const createFinancialTools = (
   financialData: FinancialDataService,
   categorizer: Pick<TransactionCategorizer, 'categorize'>,
   retry: ToolRetry,
+  // Periods and dates are local days of the users' time zone
+  timeZone: string,
 ): Tool[] => {
   const withRetry = <T>(operation: () => Promise<T>) =>
     safely(operation, retry);
@@ -207,15 +233,12 @@ export const createFinancialTools = (
       }),
       execute: ({ accountId, from, to, type }, { caller }) =>
         withRetry(async () => {
-          // Datas em UTC: "to" inclui o dia inteiro
+          // Dias locais do fuso dos usuários: "to" inclui o dia inteiro
+          const period = localPeriod(from, to, timeZone);
           const transactions = await financialData.listTransactions(
             caller,
             accountId,
-            {
-              from: from ? new Date(`${from}T00:00:00.000Z`) : undefined,
-              to: to ? new Date(`${to}T23:59:59.999Z`) : undefined,
-              type,
-            },
+            { ...period, type },
           );
 
           // Ordena aqui em vez de confiar na ordem do financial-service
@@ -236,7 +259,7 @@ export const createFinancialTools = (
               : null,
             // Limita o volume enviado ao modelo (tokens e custo)
             transactions: sorted.slice(0, MAX_TRANSACTIONS).map((t) => ({
-              date: t.createdAt.toISOString().slice(0, 10),
+              date: localDate(t.createdAt, timeZone),
               type: t.type,
               amount: t.amount,
               description: t.description,

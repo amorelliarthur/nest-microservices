@@ -77,13 +77,15 @@ const caller = { userId: 'user-1', internalToken: 'internal-token-1' };
 const makeSut = (
   replies: FakeReply[],
   conversations = new FakeConversationRepository(),
+  now = new Date('2026-10-20T12:00:00Z'),
 ) => {
   const llm = new FakeLlmProvider(replies);
   const useCase = new AskAssistantUseCase(
     llm,
     new ToolRegistry([getValueTool, findDocTool, proposeTool]),
-    () => new Date('2026-10-20T12:00:00Z'),
+    () => now,
     conversations,
+    'America/Sao_Paulo',
   );
   return { llm, useCase, conversations };
 };
@@ -108,6 +110,22 @@ describe('AskAssistantUseCase', () => {
     ]);
     expect(request.system).toContain('2026-10-20');
     expect(request.system).toContain('search_knowledge');
+  });
+
+  // The case of issue #15: at 22h on October 31 in Brasília, it is already November 1 in UTC
+  it('tells the model the local date of the configured time zone', async () => {
+    const { llm, useCase } = makeSut(
+      ['Ok'],
+      new FakeConversationRepository(),
+      new Date('2026-11-01T01:00:00Z'),
+    );
+
+    await useCase.execute('Quanto gastei este mês?', caller);
+
+    const { system } = llm.requests[0];
+    expect(system).toContain('Today is 2026-10-31');
+    expect(system).toContain('America/Sao_Paulo');
+    expect(system).not.toContain('(UTC)');
   });
 
   it('tells the model to use the categories computed in code and never leave amounts out', async () => {
