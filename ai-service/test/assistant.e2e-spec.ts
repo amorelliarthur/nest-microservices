@@ -94,6 +94,7 @@ describe('POST /assistant/ask (e2e)', () => {
             type: 'WITHDRAWAL',
             amount: 120,
             description: 'Academia',
+            targetAccountId: null,
             createdAt: new Date('2026-10-02T10:00:00Z'),
           },
           {
@@ -102,6 +103,7 @@ describe('POST /assistant/ask (e2e)', () => {
             type: 'WITHDRAWAL',
             amount: 1,
             description: 'Cinema',
+            targetAccountId: null,
             createdAt: new Date('2026-10-01T10:00:00Z'),
           },
         ],

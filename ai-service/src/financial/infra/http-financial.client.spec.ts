@@ -72,9 +72,33 @@ describe('HttpFinancialClient', () => {
         type: 'WITHDRAWAL',
         amount: 42.9,
         description: null,
+        targetAccountId: null,
         createdAt: new Date('2026-10-15T10:00:00.000Z'),
       },
     ]);
+  });
+
+  // The financial records a received transfer as a DEPOSIT whose targetAccountId is the source account
+  it('keeps targetAccountId, which marks a received transfer', async () => {
+    const { client, fetchMock } = makeSut();
+    fetchMock.mockResolvedValue(
+      jsonResponse([
+        {
+          id: 't1',
+          accountId: 'acc-2',
+          type: 'DEPOSIT',
+          amount: '300.00',
+          description: 'Transferência recebida de acc-1',
+          status: 'COMPLETED',
+          targetAccountId: 'acc-1',
+          createdAt: '2026-10-15T10:00:00.000Z',
+        },
+      ]),
+    );
+
+    const [transaction] = await client.listTransactions(caller, 'acc-2');
+
+    expect(transaction.targetAccountId).toBe('acc-1');
   });
 
   it('returns only completed transactions, dropping pending and failed ones', async () => {
@@ -86,6 +110,7 @@ describe('HttpFinancialClient', () => {
       amount: '10.00',
       description: null,
       status,
+      targetAccountId: null,
       createdAt: '2026-10-15T10:00:00.000Z',
     });
     fetchMock.mockResolvedValue(
@@ -113,6 +138,7 @@ describe('HttpFinancialClient', () => {
           amount: '10.00',
           description: null,
           status: 'REVERSED',
+          targetAccountId: null,
           createdAt: '2026-10-15T10:00:00.000Z',
         },
       ]),

@@ -59,6 +59,7 @@ export class HttpFinancialClient implements FinancialClient {
         type: transaction.type,
         amount: transaction.amount,
         description: transaction.description,
+        targetAccountId: transaction.targetAccountId,
         createdAt: transaction.createdAt,
       }));
   }

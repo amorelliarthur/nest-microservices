@@ -17,7 +17,8 @@ import type { ToolResult } from './tool-registry';
 interface TransactionsOutput {
   summary: {
     count: number;
-    totalIn: number;
+    totalDeposits: number;
+    totalTransfersIn: number;
     totalSpent: number;
     totalTransfersOut: number;
     net: number;
@@ -69,6 +70,7 @@ const tx = (
   type,
   amount,
   description: id,
+  targetAccountId: null,
   createdAt: new Date(createdAt),
 });
 
@@ -189,7 +191,8 @@ describe('financial tools', () => {
 
     expect(output.summary).toEqual({
       count: 3,
-      totalIn: 500,
+      totalDeposits: 500,
+      totalTransfersIn: 0,
       totalSpent: 0.3,
       totalTransfersOut: 0,
       net: 499.7,
@@ -214,10 +217,45 @@ describe('financial tools', () => {
 
     expect(output.summary).toEqual({
       count: 3,
-      totalIn: 1000,
+      totalDeposits: 1000,
+      totalTransfersIn: 0,
       totalSpent: 312.45,
       totalTransfersOut: 500,
       net: 187.55,
+    });
+  });
+
+  it('list_transactions separates received transfers from deposits', async () => {
+    const client = new FakeFinancialClient(
+      { 'user-1': [{ id: 'acc-2', type: 'SAVINGS', balance: 0 }] },
+      {
+        'acc-2': [
+          {
+            ...tx('t1', 'DEPOSIT', 1000, '2026-10-01T10:00:00Z'),
+            accountId: 'acc-2',
+          },
+          // The financial records the receiving side of a transfer as a DEPOSIT
+          // whose targetAccountId is the source account
+          {
+            ...tx('t2', 'DEPOSIT', 300, '2026-10-02T10:00:00Z'),
+            accountId: 'acc-2',
+            targetAccountId: 'acc-1',
+          },
+        ],
+      },
+    );
+
+    const output = outputOf(
+      await run(makeSut(client), 'list_transactions', { accountId: 'acc-2' }),
+    );
+
+    expect(output.summary).toEqual({
+      count: 2,
+      totalDeposits: 1000,
+      totalTransfersIn: 300,
+      totalSpent: 0,
+      totalTransfersOut: 0,
+      net: 1300,
     });
   });
 

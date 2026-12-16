@@ -12,6 +12,8 @@ export interface FinancialTransaction {
   type: FinancialTransactionType;
   amount: number;
   description: string | null;
+  // Set on both sides of a transfer: a DEPOSIT with it is a received transfer
+  targetAccountId: string | null;
   createdAt: Date;
 }
 

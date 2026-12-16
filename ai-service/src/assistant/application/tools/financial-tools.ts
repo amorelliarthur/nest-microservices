@@ -60,21 +60,29 @@ export const safely = async <T>(
 const sumInCents = (transactions: FinancialTransaction[]): number =>
   transactions.reduce((sum, t) => sum + Math.round(t.amount * 100), 0);
 
-// Transferências não são gastos: o modelo precisa receber os dois totais separados
+// Transferências não são gastos nem renda: o modelo recebe cada total separado.
+// O financial grava a transferência recebida como DEPOSIT com a conta de origem em targetAccountId
 const summarize = (transactions: FinancialTransaction[]) => {
-  const ofType = (type: FinancialTransaction['type']) =>
-    sumInCents(transactions.filter((t) => t.type === type));
+  const total = (matches: (t: FinancialTransaction) => boolean) =>
+    sumInCents(transactions.filter(matches));
 
-  const inCents = ofType('DEPOSIT');
-  const spentCents = ofType('WITHDRAWAL');
-  const transfersCents = ofType('TRANSFER');
+  const depositsCents = total(
+    (t) => t.type === 'DEPOSIT' && t.targetAccountId === null,
+  );
+  const transfersInCents = total(
+    (t) => t.type === 'DEPOSIT' && t.targetAccountId !== null,
+  );
+  const spentCents = total((t) => t.type === 'WITHDRAWAL');
+  const transfersOutCents = total((t) => t.type === 'TRANSFER');
 
   return {
     count: transactions.length,
-    totalIn: inCents / 100,
+    totalDeposits: depositsCents / 100,
+    totalTransfersIn: transfersInCents / 100,
     totalSpent: spentCents / 100,
-    totalTransfersOut: transfersCents / 100,
-    net: (inCents - spentCents - transfersCents) / 100,
+    totalTransfersOut: transfersOutCents / 100,
+    net:
+      (depositsCents + transfersInCents - spentCents - transfersOutCents) / 100,
   };
 };
 
@@ -176,6 +184,8 @@ export const createFinancialTools = (
         'Lists transactions of one account of the current user, optionally filtered by period and type. ' +
         'The result includes a summary with totals already calculated: always use these totals instead of adding values yourself. ' +
         'totalSpent is the money spent (purchases, payments, withdrawals). ' +
+        'totalDeposits is money deposited into the account. ' +
+        "totalTransfersIn is money received from another account (possibly the user's own) and is NOT income; report it separately. " +
         'totalTransfersOut is money transferred to other accounts and is NOT spending; report it separately. ' +
         'spendingByCategory splits totalSpent by category and already includes every withdrawal; it is null when categories are unavailable.',
       schema: z.object({
@@ -191,7 +201,9 @@ export const createFinancialTools = (
         type: z
           .enum(['DEPOSIT', 'WITHDRAWAL', 'TRANSFER'])
           .optional()
-          .describe('DEPOSIT = money in; WITHDRAWAL and TRANSFER = money out'),
+          .describe(
+            'DEPOSIT = money in, including transfers received; WITHDRAWAL and TRANSFER = money out',
+          ),
       }),
       execute: ({ accountId, from, to, type }, { caller }) =>
         withRetry(async () => {

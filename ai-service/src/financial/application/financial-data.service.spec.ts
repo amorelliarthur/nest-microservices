@@ -24,6 +24,7 @@ const tx = (
   type,
   amount: 10,
   description: null,
+  targetAccountId: null,
   createdAt: new Date(createdAt),
 });
 

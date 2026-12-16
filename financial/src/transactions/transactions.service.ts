@@ -41,6 +41,7 @@ export class TransactionsService {
     dto: CreateTransactionDto,
     requester: Requester,
   ): Promise<{ transactionId: string; jobId: string; status: string }> {
+    this.assertTargetOnlyOnTransfer(dto);
     this.assertDistinctAccounts(dto);
 
     // valida se a conta origem existe e se o usuário logado pode movimentá-la
@@ -334,6 +335,18 @@ export class TransactionsService {
   // pegaria uma transação qualquer (ou todas as PENDING, no markFailed)
   private assertTransactionId(transactionId: string): void {
     if (!transactionId) throw new Error('transactionId is required');
+  }
+
+  // Só a transferência tem conta destino. Num depósito ou saque ela seria gravada e, no extrato,
+  // um depósito com conta na outra ponta é a entrada de uma transferência recebida
+  private assertTargetOnlyOnTransfer(
+    dto: Pick<CreateTransactionDto, 'type' | 'targetAccountId'>,
+  ): void {
+    if (dto.type !== TransactionType.TRANSFER && dto.targetAccountId != null) {
+      throw new BadRequestException(
+        'Conta destino só é aceita em transferências',
+      );
+    }
   }
 
   // Transferir para a própria conta não é permitido: o débito seria sobrescrito pelo crédito

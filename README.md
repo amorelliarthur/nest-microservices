@@ -203,6 +203,7 @@ Responsabilidades:
 - Criação e gerenciamento de contas (corrente e poupança)
 - No máximo uma conta ativa de cada tipo por usuário, garantido também no banco por um índice único parcial (`user_id`, `type` com `active = true`): de duas criações simultâneas, a segunda recebe `409`
 - Depósitos, saques e transferências com transações atômicas
+- Conta destino (`targetAccountId`) aceita só em transferências: num depósito ou saque, o pedido responde `400` sem ser gravado
 - Controle de saldo com pessimistic lock
 - Extrato de transações por conta
 - Processamento assíncrono de transações via fila BullMQ + Redis
@@ -245,7 +246,7 @@ Tools disponíveis (nenhuma movimenta dinheiro):
 - **O modelo nunca escolhe o usuário:** o `userId` vem da requisição autenticada; qualquer `userId` enviado pelo modelo é descartado pelo schema
 - **Verificação de dono:** todo `accountId` pedido pelo modelo é conferido contra as contas do usuário; contas alheias retornam "não encontrada", sem revelar que existem
 - **Validação de tudo que vem do modelo:** argumentos das tools e respostas estruturadas passam por Zod antes de qualquer uso
-- **Contas no código, não no modelo:** totais são somados em centavos e enviados prontos, separando gastos de transferências
+- **Contas no código, não no modelo:** totais são somados em centavos e enviados prontos, separando gastos de transferências enviadas e depósitos de transferências recebidas (a entrada de uma transferência, que o financial grava como depósito, é reconhecida pela conta de origem)
 - **Categorias estáveis:** cada gasto recebe uma categoria da classificação automática, e os totais por categoria são somados em código e incluem todos os gastos do período. A categoria de cada descrição fica guardada no banco `ai` (tabela `transaction_categories`), separada por usuário, então a mesma descrição recebe sempre a mesma categoria para aquele usuário, sem chamar o modelo de novo. A classificação de um usuário nunca afeta a de outro. Só descrições novas vão ao modelo, numa chamada para cada lote de até 50, e cada lote é gravado assim que dá certo. Se a classificação falhar, o extrato continua disponível, sem a divisão por categoria
 - **Prompt injection:** a saída da classificação é restrita a um enum, e resultados de tools são tratados como dados, nunca como instruções
 - **O modelo não movimenta dinheiro:** ele só propõe transações; a execução depende de uma requisição do próprio usuário. Veja [Transações com aprovação do usuário](#transações-com-aprovação-do-usuário-human-in-the-loop)

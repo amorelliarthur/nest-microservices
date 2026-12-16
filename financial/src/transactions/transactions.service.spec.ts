@@ -99,6 +99,32 @@ describe('TransactionsService', () => {
   afterEach(() => jest.resetAllMocks());
 
   describe('create()', () => {
+    // A conta de outra ponta só existe em transferências: num depósito, ela faria a
+    // transação parecer uma transferência recebida no extrato
+    it.each([TransactionType.DEPOSIT, TransactionType.WITHDRAWAL])(
+      'deve rejeitar conta destino em %s sem gravar nem enfileirar',
+      async (type) => {
+        mockAccountRepo.findOne.mockResolvedValue({
+          id: 'acc-1',
+          userId: 'user-1',
+          balance: 1000,
+          active: true,
+        });
+
+        const promise = service.create(
+          { accountId: 'acc-1', type, amount: 100, targetAccountId: 'acc-2' },
+          { id: 'user-1', role: 'USER' },
+        );
+
+        await expect(promise).rejects.toThrow(BadRequestException);
+        await expect(promise).rejects.toThrow(
+          'Conta destino só é aceita em transferências',
+        );
+        expect(mockTransactionRepo.save).not.toHaveBeenCalled();
+        expect(mockQueueService.enqueueTransaction).not.toHaveBeenCalled();
+      },
+    );
+
     it('deve rejeitar transferência para a mesma conta sem enfileirar', async () => {
       const account = {
         id: 'acc-1',

@@ -18,7 +18,7 @@ Quando o usuário pede um depósito, um saque ou uma transferência, o assistent
 
 ## Como o assistente calcula os gastos
 
-Os totais de cada conta são calculados pelo sistema, e não estimados pela inteligência artificial. Em cada conta, gastos (saques) e transferências enviadas são somados separadamente, e as entradas aparecem em um total próprio. Somente transações concluídas entram nos totais: as pendentes e as que falharam não movimentaram dinheiro e são ignoradas. Quando a pergunta envolve mais de uma conta, a soma entre as contas é feita pelo assistente.
+Os totais de cada conta são calculados pelo sistema, e não estimados pela inteligência artificial. Em cada conta, gastos (saques) e transferências enviadas são somados separadamente. As entradas também são separadas: depósitos têm um total, e transferências recebidas de outra conta, inclusive de outra conta do próprio usuário, têm outro. Assim, dinheiro guardado na própria poupança aparece num total separado dos depósitos. Somente transações concluídas entram nos totais: as pendentes e as que falharam não movimentaram dinheiro e são ignoradas. Quando a pergunta envolve mais de uma conta, a soma entre as contas é feita pelo assistente.
 
 ## Como o assistente entende os períodos
 

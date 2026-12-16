@@ -26,7 +26,7 @@ export class CreateTransactionDto {
   @IsString()
   description?: string;
 
-  // obrigatório apenas em transferências — validamos no service
+  // só em transferências (obrigatório nelas e recusado nos outros tipos) — validamos no service
   @IsOptional()
   @IsString()
   targetAccountId?: string;
