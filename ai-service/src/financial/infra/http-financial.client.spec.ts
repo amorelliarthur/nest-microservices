@@ -1,4 +1,4 @@
-import { ConfigService } from '@nestjs/config';
+import { testConfig } from '../../shared/config/testing/test-config';
 import { FinancialServiceError } from '../domain/financial-service.error';
 import { HttpFinancialClient } from './http-financial.client';
 
@@ -13,7 +13,7 @@ const caller = { userId: 'user-1', internalToken: 'internal-token-1' };
 const makeSut = () => {
   const fetchMock = jest.spyOn(global, 'fetch');
   const client = new HttpFinancialClient(
-    new ConfigService({
+    testConfig({
       FINANCIAL_SERVER: 'http://financial.test',
       FINANCIAL_TIMEOUT_MS: '3000',
     }),
@@ -175,18 +175,6 @@ describe('HttpFinancialClient', () => {
     await expect(client.listAccounts(caller)).rejects.toThrow(
       FinancialServiceError,
     );
-  });
-
-  it('fails fast at startup when FINANCIAL_TIMEOUT_MS is not a positive integer', () => {
-    expect(
-      () =>
-        new HttpFinancialClient(
-          new ConfigService({
-            FINANCIAL_SERVER: 'http://financial.test',
-            FINANCIAL_TIMEOUT_MS: '3s',
-          }),
-        ),
-    ).toThrow('FINANCIAL_TIMEOUT_MS');
   });
 
   it.each([429, 500, 502, 503, 504])(

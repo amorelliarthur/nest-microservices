@@ -1,9 +1,9 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
 import { KnowledgeModule } from './knowledge.module';
+import { AppConfigModule } from '../shared/config/app-config.module';
 
 // Só o necessário para os comandos da base: sem HTTP, guards nem financial-service
 @Module({
-  imports: [ConfigModule.forRoot({ isGlobal: true }), KnowledgeModule],
+  imports: [AppConfigModule, KnowledgeModule],
 })
 export class KnowledgeCliModule {}

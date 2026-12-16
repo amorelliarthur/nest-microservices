@@ -1,8 +1,8 @@
-import { ConfigService } from '@nestjs/config';
+import { testConfig } from '../../shared/config/testing/test-config';
 import { createEmbeddingProvider } from './embedding-provider.factory';
 
 const config = (env: Record<string, string>) =>
-  new ConfigService({
+  testConfig({
     GEMINI_API_KEY: 'test-key',
     GEMINI_EMBEDDING_MODEL: 'embed-model',
     ...env,
@@ -21,13 +21,4 @@ describe('createEmbeddingProvider', () => {
   it('uses 768 dimensions by default', () => {
     expect(createEmbeddingProvider(config({})).dimensions).toBe(768);
   });
-
-  it.each(['abc', '0', '3072'])(
-    'fails fast at startup when EMBEDDING_DIMENSIONS is %s',
-    (value) => {
-      expect(() =>
-        createEmbeddingProvider(config({ EMBEDDING_DIMENSIONS: value })),
-      ).toThrow('EMBEDDING_DIMENSIONS');
-    },
-  );
 });
