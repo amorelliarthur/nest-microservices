@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isValidTimeZone } from '../zoned-date';
 
 const positiveInt = (message: string) =>
   z.coerce.number({ error: message }).int({ error: message }).positive({
@@ -57,6 +58,12 @@ const envSchema = z.looseObject({
     .default(0.35),
 
   INTERNAL_JWT_PUBLIC_KEY_B64: nonEmpty,
+
+  // Time zone of the users: "today" and the periods of the assistant are local dates in it
+  AI_TIMEZONE: z
+    .string()
+    .refine(isValidTimeZone, { error: 'expected an IANA time zone' })
+    .default('America/Sao_Paulo'),
 });
 
 export type Env = z.infer<typeof envSchema>;

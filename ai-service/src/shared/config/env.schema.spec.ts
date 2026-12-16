@@ -14,6 +14,7 @@ describe('validateEnv', () => {
       AI_RATE_LIMIT_MAX_REQUESTS: 30,
       AI_RATE_LIMIT_WINDOW_SECONDS: 3600,
       KNOWLEDGE_MAX_DISTANCE: 0.35,
+      AI_TIMEZONE: 'America/Sao_Paulo',
     });
   });
 
@@ -45,6 +46,7 @@ describe('validateEnv', () => {
       GEMINI_MODEL: 'gemini-3.5-flash-lite',
       FINANCIAL_SERVER: 'http://localhost:3004',
       DATABASE_URL: 'postgres://admin:admin@localhost:5432/ai',
+      AI_TIMEZONE: 'America/New_York',
       NODE_ENV: 'dev',
     };
     expect(validateEnv(env)).toMatchObject(env);
@@ -71,6 +73,8 @@ describe('validateEnv', () => {
     ['KNOWLEDGE_MAX_DISTANCE', '2.1'],
     ['FINANCIAL_SERVER', 'localhost:3004'],
     ['FINANCIAL_SERVER', ''],
+    ['AI_TIMEZONE', 'Mars/Olympus'],
+    ['AI_TIMEZONE', ''],
   ])('refuses to start with %s "%s"', (name, value) => {
     expect(() => validateEnv({ [name]: value })).toThrow(new RegExp(`${name}`));
   });
