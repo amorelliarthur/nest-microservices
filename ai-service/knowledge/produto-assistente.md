@@ -22,7 +22,7 @@ Os totais de cada conta são calculados pelo sistema, e não estimados pela inte
 
 ## Como o assistente entende os períodos
 
-Expressões como "este mês" e "mês passado" são interpretadas com base na data atual. Os períodos consideram o fuso horário UTC, então uma transação feita perto da meia-noite pode aparecer no dia seguinte.
+Expressões como "este mês" e "mês passado" são interpretadas com base na data atual. Os períodos e as datas das transações seguem o fuso horário configurado no sistema, que por padrão é o horário de Brasília. Assim, uma transação feita às 22h do último dia do mês, no horário de Brasília, conta naquele mês.
 
 ## Tamanho da pergunta
 

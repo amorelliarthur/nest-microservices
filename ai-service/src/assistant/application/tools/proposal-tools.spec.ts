@@ -19,10 +19,15 @@ const makeSut = () => {
   });
   const proposals = new FakeTransactionProposalRepository(() => NOW);
   const registry = new ToolRegistry(
-    createProposalTools(new FinancialDataService(financial), proposals, {
-      sleep: () => Promise.resolve(),
-      random: () => 0,
-    }),
+    createProposalTools(
+      new FinancialDataService(financial),
+      proposals,
+      {
+        sleep: () => Promise.resolve(),
+        random: () => 0,
+      },
+      'America/Sao_Paulo',
+    ),
   );
   const collected: TransactionProposal[] = [];
   const propose = (args: Record<string, unknown>) =>
@@ -66,7 +71,8 @@ describe('propose_transaction', () => {
         accountId: 'acc-1',
         targetAccountId: 'acc-2',
         description: 'Reserva mensal',
-        expiresAt: stored.expiresAt.toISOString(),
+        // Local time of the users, like every date the model reads
+        expiresAt: '2026-10-20T09:10:00-03:00',
       },
     });
     expect(collected).toEqual([stored]);

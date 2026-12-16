@@ -10,6 +10,8 @@ import { RateLimitModule } from '../rate-limit/rate-limit.module';
 import { DatabaseModule } from '../shared/database/database.module';
 import { PG_POOL } from '../shared/database/pg-pool.provider';
 import { CLOCK } from '../shared/clock';
+import { timeZoneProvider } from '../shared/config/time-zone.provider';
+import { TIME_ZONE } from '../shared/zoned-date';
 import { sleep } from '../shared/sleep';
 import { TransactionCategorizer } from '../transactions/application/transaction-categorizer';
 import { TransactionsModule } from '../transactions/transactions.module';
@@ -51,22 +53,25 @@ const systemClock: Clock = () => new Date();
         KnowledgeSearchService,
         TransactionCategorizer,
         TRANSACTION_PROPOSAL_REPOSITORY,
+        TIME_ZONE,
       ],
       useFactory: (
         financialData: FinancialDataService,
         knowledgeSearch: KnowledgeSearchService,
         categorizer: TransactionCategorizer,
         proposals: TransactionProposalRepository,
+        timeZone: string,
       ) => {
         const retry = { sleep, random: Math.random };
         return new ToolRegistry([
-          ...createFinancialTools(financialData, categorizer, retry),
+          ...createFinancialTools(financialData, categorizer, retry, timeZone),
           ...createKnowledgeTools(knowledgeSearch),
-          ...createProposalTools(financialData, proposals, retry),
+          ...createProposalTools(financialData, proposals, retry, timeZone),
         ]);
       },
     },
     { provide: CLOCK, useValue: systemClock },
+    timeZoneProvider,
     { provide: APP_FILTER, useClass: AgentLoopLimitExceptionFilter },
     { provide: APP_FILTER, useClass: ConversationNotFoundExceptionFilter },
     { provide: APP_FILTER, useClass: ProposalExceptionFilter },

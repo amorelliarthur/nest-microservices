@@ -82,12 +82,16 @@ const makeSut = (
   client: FinancialClient,
   categorizer: Categorizer = categorizerWith(),
   sleep: (ms: number) => Promise<void> = noWait,
+  // UTC keeps the day boundaries of the fixtures above readable
+  timeZone = 'UTC',
 ) =>
   new ToolRegistry(
-    createFinancialTools(new FinancialDataService(client), categorizer, {
-      sleep,
-      random: () => 0,
-    }),
+    createFinancialTools(
+      new FinancialDataService(client),
+      categorizer,
+      { sleep, random: () => 0 },
+      timeZone,
+    ),
   );
 
 // Falha nas primeiras chamadas de listAccounts e depois devolve a conta
@@ -162,6 +166,65 @@ describe('financial tools', () => {
     await expect(
       run(makeSut(october), 'get_balance', { accountId: 'acc-2' }),
     ).resolves.toEqual({ ok: false, error: 'Account not found' });
+  });
+
+  // The case of issue #15: 22h on the last day of the month in Brasília is already the next month in UTC
+  it('list_transactions uses the local days of the time zone', async () => {
+    const client = new FakeFinancialClient(
+      { 'user-1': [{ id: 'acc-1', type: 'CHECKING', balance: 0 }] },
+      {
+        'acc-1': [
+          // 23h on September 30 in Brasília
+          tx('t1', 'WITHDRAWAL', 10, '2026-10-01T02:00:00Z'),
+          // midnight of October 1 in Brasília
+          tx('t2', 'WITHDRAWAL', 20, '2026-10-01T03:00:00Z'),
+          // 22h on October 31 in Brasília
+          tx('t3', 'WITHDRAWAL', 30, '2026-11-01T01:00:00Z'),
+          // midnight of November 1 in Brasília
+          tx('t4', 'WITHDRAWAL', 40, '2026-11-01T03:00:00Z'),
+        ],
+      },
+    );
+
+    const output = outputOf(
+      await run(
+        makeSut(client, categorizerWith(), noWait, 'America/Sao_Paulo'),
+        'list_transactions',
+        { accountId: 'acc-1', from: '2026-10-01', to: '2026-10-31' },
+      ),
+    );
+
+    expect(output.transactions.map((t) => [t.description, t.date])).toEqual([
+      ['t3', '2026-10-31'],
+      ['t2', '2026-10-01'],
+    ]);
+    expect(output.summary.totalSpent).toBe(50);
+  });
+
+  it('list_transactions accepts far dates meaning "since ever"', async () => {
+    const output = outputOf(
+      await run(makeSut(october), 'list_transactions', {
+        accountId: 'acc-1',
+        from: '0001-01-01',
+        to: '9999-12-31',
+      }),
+    );
+
+    expect(output.summary.count).toBe(5);
+  });
+
+  it('list_transactions refuses a day that does not exist in the time zone', async () => {
+    await expect(
+      run(
+        makeSut(october, categorizerWith(), noWait, 'Pacific/Apia'),
+        'list_transactions',
+        { accountId: 'acc-1', from: '2011-12-30', to: '2011-12-31' },
+      ),
+    ).resolves.toEqual({
+      ok: false,
+      error:
+        'Invalid period: 2011-12-30 does not exist in the Pacific/Apia time zone',
+    });
   });
 
   it('list_transactions includes the whole last day of the period', async () => {

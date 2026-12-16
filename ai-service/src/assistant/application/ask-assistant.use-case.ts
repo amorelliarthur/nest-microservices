@@ -8,6 +8,7 @@ import type {
   ToolCall,
 } from '../../llm/domain/llm-provider.port';
 import { CLOCK } from '../../shared/clock';
+import { localDate, TIME_ZONE } from '../../shared/zoned-date';
 import type { Clock } from '../../shared/clock';
 import { AgentLoopLimitError } from '../domain/agent-loop-limit.error';
 import { ConversationNotFoundError } from '../domain/conversation-not-found.error';
@@ -79,10 +80,10 @@ const toProposalView = (proposal: TransactionProposal): ProposalView => ({
   expiresAt: proposal.expiresAt.toISOString(),
 });
 
-const buildSystemPrompt = (today: string) =>
+const buildSystemPrompt = (today: string, timeZone: string) =>
   [
     'You are a financial assistant for the current user. Always answer in Brazilian Portuguese.',
-    `Today is ${today} (UTC). Use it to resolve relative periods such as "this month".`,
+    `Today is ${today} in the ${timeZone} time zone. Use it to resolve relative periods such as "this month". Dates in tool results are in this time zone too.`,
     'Use the available tools to get data. Never invent accounts, balances or amounts.',
     'When a summary with totals is available, use it instead of adding values yourself.',
     'For spending by category, use spendingByCategory from list_transactions. Never classify transactions yourself and never move a transaction to another category.',
@@ -124,6 +125,7 @@ export class AskAssistantUseCase {
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(CONVERSATION_REPOSITORY)
     private readonly conversations: ConversationRepository,
+    @Inject(TIME_ZONE) private readonly timeZone: string,
   ) {}
 
   async execute(
@@ -237,7 +239,10 @@ export class AskAssistantUseCase {
 
   private start(question: string, history: ConversationTurn[]): AnswerState {
     return {
-      system: buildSystemPrompt(this.clock().toISOString().slice(0, 10)),
+      system: buildSystemPrompt(
+        localDate(this.clock(), this.timeZone),
+        this.timeZone,
+      ),
       definitions: this.tools.definitions(),
       messages: [
         ...toHistoryMessages(history),
