@@ -36,6 +36,10 @@ Uma transferência pode ser feita para outra conta ativa, inclusive para a conta
 
 Não é possível fazer uma transferência em que a conta de origem e a conta de destino são a mesma. Esse pedido é recusado imediatamente, antes de ser processado.
 
+## Conta de destino só em transferências
+
+Só a transferência tem uma conta de destino. Um pedido de depósito ou de saque que informe uma conta de destino é recusado imediatamente, antes de ser registrado.
+
 ## Transferência para a própria poupança não é gasto
 
 Transferir dinheiro da conta corrente para a própria poupança diminui o saldo da conta corrente, mas o dinheiro continua sendo do usuário. Por isso, o assistente apresenta gastos e transferências separadamente.
