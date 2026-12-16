@@ -461,7 +461,7 @@ O assistente cita os trechos da base que usou. No texto, cada citação aparece 
 
 ### Limitações conhecidas
 
-- Períodos são calculados em UTC
+- Os períodos seguem um único fuso para todos os usuários (`AI_TIMEZONE`, padrão `America/Sao_Paulo`): um usuário em outro fuso vê os dias desse fuso
 - A memória da conversa envia ao modelo só as 10 trocas mais recentes; as anteriores continuam gravadas, mas o modelo não as vê
 - As conversas ficam guardadas sem prazo de expiração, e hoje não há rota para apagá-las
 - Uma proposta `FAILED` pode ter virado transação no financial (falha depois do envio). O ai-service não confere isso sozinho: o usuário precisa olhar o extrato
@@ -736,10 +736,11 @@ AI_RATE_LIMIT_MAX_REQUESTS=30
 AI_RATE_LIMIT_WINDOW_SECONDS=3600
 DATABASE_URL=postgres://admin:admin@localhost:5432/ai
 KNOWLEDGE_MAX_DISTANCE=0.35
+AI_TIMEZONE=America/Sao_Paulo
 INTERNAL_JWT_PUBLIC_KEY_B64=<chave-publica-gerada-pelo-script>
 ```
 
-O `GEMINI_FALLBACK_MODEL` é opcional: sem ele, o serviço usa apenas o modelo principal. O `KNOWLEDGE_MAX_DISTANCE` (padrão `0.35`), o `GEMINI_TIMEOUT_MS` (padrão `20000`) e as variáveis `AI_RATE_LIMIT_*` (padrão de 30 requisições por 3600 segundos) também são opcionais, assim como o `FINANCIAL_TIMEOUT_MS` (padrão `3000`), o `EMBEDDING_DIMENSIONS` (padrão `768`) e o `PORT` (padrão `3006`).
+O `GEMINI_FALLBACK_MODEL` é opcional: sem ele, o serviço usa apenas o modelo principal. O `KNOWLEDGE_MAX_DISTANCE` (padrão `0.35`), o `GEMINI_TIMEOUT_MS` (padrão `20000`), o `AI_TIMEZONE` (padrão `America/Sao_Paulo`, um fuso IANA usado para "hoje" e para os períodos do assistente) e as variáveis `AI_RATE_LIMIT_*` (padrão de 30 requisições por 3600 segundos) também são opcionais, assim como o `FINANCIAL_TIMEOUT_MS` (padrão `3000`), o `EMBEDDING_DIMENSIONS` (padrão `768`) e o `PORT` (padrão `3006`).
 
 Todas as variáveis são conferidas de uma vez na inicialização, por um schema Zod (`src/shared/config/env.schema.ts`). Um valor inválido impede o serviço de subir, e a mensagem lista todas as variáveis com problema, sem repetir os valores (algumas são segredos). O schema confere formato e padrão; as variáveis obrigatórias (chave e modelos do Gemini, `FINANCIAL_SERVER`, `DATABASE_URL` e a chave pública) são cobradas por quem as usa, também na subida; se vierem vazias, o próprio schema as recusa. Assim, os testes e2e, que trocam essas dependências por fakes, rodam sem `.env`, como no CI.
 
