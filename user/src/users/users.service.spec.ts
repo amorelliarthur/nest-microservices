@@ -199,14 +199,35 @@ describe('UsersService', () => {
       expect(result).not.toHaveProperty('senha');
     });
 
-    it('deve lançar NotFoundException quando o usuário não existe', async () => {
+    it('deve lançar a mesma UnauthorizedException quando o usuário não existe', async () => {
       userModel.findOne.mockReturnValue({
         select: jest.fn().mockResolvedValue(null),
       });
+      (bcrypt.compare as jest.Mock).mockResolvedValue(false);
+
+      const promise = service.authenticate('inexistente@user.br', 'Senha@123');
+
+      await expect(promise).rejects.toThrow(UnauthorizedException);
+      await expect(promise).rejects.toThrow('Credenciais inválidas');
+    });
+
+    it('deve rodar o bcrypt contra um hash fixo quando o usuário não existe', async () => {
+      userModel.findOne.mockReturnValue({
+        select: jest.fn().mockResolvedValue(null),
+      });
+      (bcrypt.compare as jest.Mock).mockResolvedValue(false);
 
       await expect(
         service.authenticate('inexistente@user.br', 'Senha@123'),
-      ).rejects.toThrow(NotFoundException);
+      ).rejects.toThrow(UnauthorizedException);
+
+      // mesmo custo (10) do hash das senhas reais: o tempo de resposta não
+      // revela se o e-mail está cadastrado
+      expect(bcrypt.compare).toHaveBeenCalledTimes(1);
+      expect(bcrypt.compare).toHaveBeenCalledWith(
+        'Senha@123',
+        expect.stringMatching(/^\$2[aby]\$10\$.{53}$/),
+      );
     });
 
     it('deve lançar UnauthorizedException quando a senha está incorreta', async () => {
@@ -216,9 +237,10 @@ describe('UsersService', () => {
       });
       (bcrypt.compare as jest.Mock).mockResolvedValue(false);
 
-      await expect(
-        service.authenticate('arthur@user.br', 'errada'),
-      ).rejects.toThrow(UnauthorizedException);
+      const promise = service.authenticate('arthur@user.br', 'errada');
+
+      await expect(promise).rejects.toThrow(UnauthorizedException);
+      await expect(promise).rejects.toThrow('Credenciais inválidas');
     });
   });
 
