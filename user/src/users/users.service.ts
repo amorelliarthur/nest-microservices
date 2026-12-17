@@ -16,6 +16,12 @@ import { RabbitMQService } from '../common/rabbitmq/rabbitmq.service';
 
 const CACHE_TTL = 300; // 5 minutos
 
+// Hash bcrypt (custo 10, o mesmo das senhas) de um valor aleatório descartado.
+// Quando o e-mail não existe, a senha é comparada com ele, para o tempo de
+// resposta não revelar quais e-mails estão cadastrados.
+const DUMMY_PASSWORD_HASH =
+  '$2b$10$dfBTW2Jp2QQz1MzNJqPzQOM0rvpESNtnQCa.v.ljUBwf.TgbNm68O';
+
 interface UserFilter {
   deletedAt: null;
   nome?: { $regex: string; $options: string };
@@ -109,10 +115,16 @@ export class UsersService {
     const user = await this.userModel
       .findOne({ email, deletedAt: null })
       .select('+senha');
-    if (!user) throw new NotFoundException('Usuário não encontrado');
 
-    const senhaValida = await bcrypt.compare(senha, user.senha);
-    if (!senhaValida) throw new UnauthorizedException('Credenciais inválidas');
+    // Mesma resposta e o mesmo bcrypt para e-mail inexistente e senha errada:
+    // nem o status nem o tempo revelam se o e-mail está cadastrado
+    const senhaValida = await bcrypt.compare(
+      senha,
+      user?.senha ?? DUMMY_PASSWORD_HASH,
+    );
+    if (!user || !senhaValida) {
+      throw new UnauthorizedException('Credenciais inválidas');
+    }
 
     // Não retorna a senha para fora do serviço
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
